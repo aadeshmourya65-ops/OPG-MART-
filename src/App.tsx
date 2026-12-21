@@ -1839,13 +1839,13 @@ export default function App() {
     };
   }, [authUser, activeFcmRole]);
 
-  const adminShopIdsKey = useMemo(() => shops.map((s) => s.id).sort().join(','), [shops]);
-  const adminDistIdsKey = useMemo(
-    () => distributors.map((d) => d.id).sort().join(','),
-    [distributors]
-  );
+  const adminShopsRef = useRef(shops);
+  const adminDistributorsRef = useRef(distributors);
+  adminShopsRef.current = shops;
+  adminDistributorsRef.current = distributors;
 
   // Admin-only real-time catalog monitoring across all retailer materials & distributor products
+  // Kept mounted once per admin session to avoid watch-target churn when shop/distributor arrays update.
   useEffect(() => {
     if (!authUser || !isAuthorizedAdmin) {
       setAdminMaterials([]);
@@ -1854,7 +1854,7 @@ export default function App() {
     }
 
     const unsubAllMats = subscribeToAllMaterialsAdmin(
-      shops,
+      adminShopsRef.current,
       (items) => {
         recordAdminSyncError('materials', null);
         setAdminMaterials(items);
@@ -1863,7 +1863,7 @@ export default function App() {
     );
 
     const unsubAllDistProds = subscribeToAllDistributorProductsAdmin(
-      distributors,
+      adminDistributorsRef.current,
       (items) => {
         recordAdminSyncError('distributorProducts', null);
         setAdminDistProducts(items);
@@ -1875,8 +1875,7 @@ export default function App() {
       unsubAllMats();
       unsubAllDistProds();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [authUser, isAuthorizedAdmin, adminShopIdsKey, adminDistIdsKey]);
+  }, [authUser, isAuthorizedAdmin]);
 
   // Role-scoped Orders & Projects listeners (1 query per role instead of scanning both)
   useEffect(() => {
