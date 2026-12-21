@@ -7,6 +7,7 @@ import {
   MapPin,
   Mic,
   MicOff,
+  ScanLine,
   Search,
   Store,
   Tag,
@@ -48,6 +49,7 @@ interface CustomerSmartSearchBarProps {
   onSelectCategory: (category: ShopCategoryDefinition) => void;
   onBrowseAllShops: () => void;
   onFocusSearch?: () => void;
+  variant?: 'default' | 'hero';
 }
 
 type SpeechRecognitionCtor = new () => {
@@ -71,6 +73,7 @@ export const CustomerSmartSearchBar: React.FC<CustomerSmartSearchBarProps> = ({
   onSelectCategory,
   onBrowseAllShops,
   onFocusSearch,
+  variant = 'default',
 }) => {
   const { language, isHi, t } = useLanguage();
   const [query, setQuery] = useState('');
@@ -96,6 +99,7 @@ export const CustomerSmartSearchBar: React.FC<CustomerSmartSearchBarProps> = ({
 
   useEffect(() => {
     const handleExternalFocus = () => {
+      if (!inputRef.current || inputRef.current.offsetParent === null) return;
       window.scrollTo({ top: 0, behavior: 'smooth' });
       window.setTimeout(() => {
         inputRef.current?.focus();
@@ -494,15 +498,25 @@ export const CustomerSmartSearchBar: React.FC<CustomerSmartSearchBarProps> = ({
     ? 'प्रोडक्ट, दुकान या कैटेगरी खोजें...'
     : 'Search for products, shops or categories...';
 
+  const isHero = variant === 'hero';
+
   return (
     <div
       ref={containerRef}
-      className="sticky top-14 z-20 bg-gradient-to-r from-[#0B47B8] via-[#125AD4] to-[#1A6BE6] lg:bg-none lg:bg-indigo-50/95 lg:backdrop-blur-xs lg:border-b lg:border-indigo-100 px-3 sm:px-4 pt-1 pb-3 shadow-xs"
+      className={
+        isHero
+          ? 'relative z-20'
+          : 'sticky top-14 z-20 bg-gradient-to-r from-[#0B47B8] via-[#125AD4] to-[#1A6BE6] lg:bg-none lg:bg-indigo-50/95 lg:backdrop-blur-xs lg:border-b lg:border-indigo-100 px-3 sm:px-4 pt-1 pb-3 shadow-xs'
+      }
     >
-      <div className="max-w-6xl mx-auto relative">
+      <div className={isHero ? 'relative flex items-center gap-2.5' : 'max-w-6xl mx-auto relative'}>
         <div
           role="search"
-          className="w-full bg-white rounded-full shadow-md border border-blue-200/70 focus-within:ring-2 focus-within:ring-amber-300 flex items-center min-h-[46px] pl-4 pr-2 transition-shadow"
+          className={
+            isHero
+              ? 'flex-1 min-w-0 bg-white rounded-2xl shadow-sm focus-within:ring-2 focus-within:ring-[#FDE047] flex items-center h-[46px] pl-3.5 pr-1.5 transition-shadow'
+              : 'w-full bg-white rounded-full shadow-md border border-blue-200/70 focus-within:ring-2 focus-within:ring-amber-300 flex items-center min-h-[46px] pl-4 pr-2 transition-shadow'
+          }
         >
           <Search
             className="w-5 h-5 text-slate-700 shrink-0 mr-2.5 pointer-events-none"
@@ -532,7 +546,7 @@ export const CustomerSmartSearchBar: React.FC<CustomerSmartSearchBarProps> = ({
               type="button"
               onClick={handleClear}
               aria-label={isHi ? 'खोज साफ़ करें' : 'Clear search'}
-              className="min-w-[40px] min-h-[40px] rounded-full flex items-center justify-center text-slate-500 hover:text-slate-900 hover:bg-slate-100 cursor-pointer shrink-0 transition-colors"
+              className="min-w-[38px] min-h-[38px] rounded-full flex items-center justify-center text-slate-500 hover:text-slate-900 hover:bg-slate-100 cursor-pointer shrink-0 transition-colors"
             >
               <X className="w-4 h-4" />
             </button>
@@ -541,7 +555,7 @@ export const CustomerSmartSearchBar: React.FC<CustomerSmartSearchBarProps> = ({
             type="button"
             onClick={handleVoiceSearch}
             aria-label={isHi ? 'बोलकर खोजें' : 'Voice search'}
-            className={`min-w-[40px] min-h-[40px] rounded-full flex items-center justify-center cursor-pointer shrink-0 transition-colors ${
+            className={`min-w-[38px] min-h-[38px] rounded-full flex items-center justify-center cursor-pointer shrink-0 transition-colors ${
               listening
                 ? 'bg-rose-50 text-rose-600'
                 : 'text-slate-700 hover:text-[#0B47B8] hover:bg-slate-100'
@@ -549,19 +563,36 @@ export const CustomerSmartSearchBar: React.FC<CustomerSmartSearchBarProps> = ({
           >
             {listening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
           </button>
+          {!isHero && (
+            <button
+              type="button"
+              onClick={() => {
+                setOpen(false);
+                setShowBarcodeModal(true);
+              }}
+              aria-label={isHi ? 'बारकोड स्कैन करें' : 'Scan product barcode'}
+              title={isHi ? 'बारकोड स्कैन करें' : 'Scan product barcode'}
+              className="min-w-[40px] min-h-[40px] rounded-full flex items-center justify-center cursor-pointer shrink-0 transition-colors text-slate-700 hover:text-[#0B47B8] hover:bg-slate-100"
+            >
+              <Barcode className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+
+        {isHero && (
           <button
             type="button"
             onClick={() => {
               setOpen(false);
               setShowBarcodeModal(true);
             }}
-            aria-label={isHi ? 'बारकोड स्कैन करें' : 'Scan product barcode'}
-            title={isHi ? 'बारकोड स्कैन करें' : 'Scan product barcode'}
-            className="min-w-[40px] min-h-[40px] rounded-full flex items-center justify-center cursor-pointer shrink-0 transition-colors text-slate-700 hover:text-[#0B47B8] hover:bg-slate-100"
+            aria-label={isHi ? 'बारकोड या QR स्कैन करें' : 'Scan barcode or QR'}
+            title={isHi ? 'बारकोड या QR स्कैन करें' : 'Scan barcode or QR'}
+            className="w-[46px] h-[46px] rounded-xl border border-white/40 bg-white/10 hover:bg-white/20 text-white flex items-center justify-center shrink-0 cursor-pointer transition-colors"
           >
-            <Barcode className="w-4 h-4" />
+            <ScanLine className="w-5 h-5" strokeWidth={2.2} />
           </button>
-        </div>
+        )}
 
         {open && (
           <div
