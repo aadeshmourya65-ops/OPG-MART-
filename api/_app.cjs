@@ -138525,7 +138525,7 @@ function isInvalidFcmTokenErrorCode(code) {
 }
 function isFcmPermissionOrCredentialError(codeOrMsg) {
   const s2 = String(codeOrMsg || "").toLowerCase();
-  return s2.includes("permission_denied") || s2.includes("permission-denied") || s2.includes("third-party-auth-error") || s2.includes("authentication-error") || s2.includes("unauthenticated") || s2.includes("caller does not have permission") || s2.includes("mismatched-credential") || s2.includes("sender-id-mismatch") || s2.includes("cloud messaging api");
+  return s2.includes("permission_denied") || s2.includes("permission-denied") || s2.includes("third-party-auth-error") || s2.includes("authentication-error") || s2.includes("unauthenticated") || s2.includes("caller does not have permission") || s2.includes("mismatched-credential") || s2.includes("sender-id-mismatch") || s2.includes("invalid-credential") || s2.includes("could not load the default credentials") || s2.includes("oauth2 access token") || s2.includes("cloudmessaging.messages.create") || s2.includes("cloud messaging api");
 }
 function buildEmptyFcmResult(iamOrCredentialError) {
   return {
@@ -139557,31 +139557,70 @@ function getBarcodeProviderStatus() {
     upcItemDbCooldownUntilMs: upcItemDbCooldownUntil
   };
 }
-async function fetchJsonWithTimeout(url2, timeoutMs = 4500, onStatus) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch(url2, {
-      method: "GET",
-      signal: controller.signal,
-      headers: {
-        Accept: "application/json",
-        "User-Agent": "OPM-MART-Catalog/1.0 (+https://opmmart.local)"
-      }
-    });
-    onStatus?.(res.status);
-    if (!res.ok) return null;
-    const data = await res.json().catch(() => null);
-    return data;
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
+function parseRetryAfterMs(headerVal, fallbackMs) {
+  if (!headerVal) return fallbackMs;
+  const trimmed = headerVal.trim();
+  const asSeconds = Number(trimmed);
+  if (Number.isFinite(asSeconds) && asSeconds > 0) {
+    return Math.min(Math.max(Math.round(asSeconds * 1e3), 6e4), 60 * 60 * 1e3);
   }
+  const asDate = Date.parse(trimmed);
+  if (Number.isFinite(asDate) && asDate > Date.now()) {
+    return Math.min(Math.max(asDate - Date.now(), 6e4), 60 * 60 * 1e3);
+  }
+  return fallbackMs;
+}
+async function fetchJsonWithTimeout(url2, timeoutMs = 4500, options) {
+  const maxRetries = Math.min(Math.max(options?.maxRetries ?? 1, 0), 1);
+  const label = options?.providerLabel || "barcode-api";
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(url2, {
+        method: "GET",
+        signal: controller.signal,
+        headers: {
+          Accept: "application/json",
+          "User-Agent": "OPM-MART-Catalog/1.0 (+https://opg-mart.vercel.app)"
+        }
+      });
+      options?.onStatus?.(res.status, res.headers.get("retry-after"));
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        return data;
+      }
+      if (res.status >= 500 && res.status <= 599 && attempt < maxRetries) {
+        console.warn(`[barcode:${label}] HTTP ${res.status}; retrying once.`);
+        continue;
+      }
+      if (res.status !== 404) {
+        console.warn(`[barcode:${label}] HTTP ${res.status}`);
+      }
+      return null;
+    } catch (err) {
+      if (attempt < maxRetries) {
+        console.warn(
+          `[barcode:${label}] request error (${err instanceof Error ? err.name : "error"}); retrying once.`
+        );
+        continue;
+      }
+      console.warn(
+        `[barcode:${label}] request failed: ${err instanceof Error ? err.message.slice(0, 120) : "unknown"}`
+      );
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return null;
 }
 async function queryOpenFactsHost(host, sourceLabel, barcode, shopHint) {
   const url2 = `https://${host}/api/v2/product/${encodeURIComponent(barcode)}.json?fields=product_name,product_name_en,brands,categories,categories_tags,quantity,packaging,generic_name,ingredients_text,manufacturing_places,origins,countries,image_front_url,image_url,code`;
-  const json3 = await fetchJsonWithTimeout(url2, 4500);
+  const json3 = await fetchJsonWithTimeout(url2, 4500, {
+    maxRetries: 1,
+    providerLabel: sourceLabel
+  });
   if (!json3 || Number(json3.status) !== 1 || !json3.product || typeof json3.product !== "object") {
     return null;
   }
@@ -139643,9 +139682,15 @@ async function queryUpcItemDbTrial(barcode, shopHint) {
   if (!/^\d{8,14}$/.test(barcode)) return null;
   if (Date.now() < upcItemDbCooldownUntil) return null;
   const url2 = `https://api.upcitemdb.com/prod/trial/lookup?upc=${encodeURIComponent(barcode)}`;
-  const json3 = await fetchJsonWithTimeout(url2, 4e3, (status) => {
-    if (status === 429) {
-      upcItemDbCooldownUntil = Date.now() + 10 * 60 * 1e3;
+  const json3 = await fetchJsonWithTimeout(url2, 4e3, {
+    maxRetries: 0,
+    providerLabel: "UPCitemdb",
+    onStatus: (status, retryAfterHeader) => {
+      if (status === 429) {
+        const cooldownMs = parseRetryAfterMs(retryAfterHeader, 10 * 60 * 1e3);
+        upcItemDbCooldownUntil = Date.now() + cooldownMs;
+        console.warn(`[barcode:UPCitemdb] HTTP 429 rate-limited; cooldown set for ${Math.round(cooldownMs / 6e4)}m.`);
+      }
     }
   });
   const items = Array.isArray(json3?.items) ? json3.items : [];
@@ -139701,13 +139746,27 @@ async function lookupProductByBarcode(params) {
       message: "Please enter or scan a valid barcode (at least 4 digits/characters)."
     };
   }
-  const attempts = await Promise.allSettled([
-    queryOpenFactsHost("world.openfoodfacts.org", "Open Food Facts", normalized.barcode, params.shopCategoryHint),
+  const offMatch = await queryOpenFactsHost(
+    "world.openfoodfacts.org",
+    "Open Food Facts",
+    normalized.barcode,
+    params.shopCategoryHint
+  );
+  if (offMatch) {
+    return {
+      found: true,
+      barcode: normalized.barcode,
+      format: normalized.format,
+      source: offMatch.source,
+      message: `Product found in ${offMatch.source} for ${normalized.format} (${normalized.barcode}).`,
+      product: offMatch.product
+    };
+  }
+  const companionAttempts = await Promise.allSettled([
     queryOpenFactsHost("world.openbeautyfacts.org", "Open Beauty Facts", normalized.barcode, params.shopCategoryHint),
-    queryOpenFactsHost("world.openproductsfacts.org", "Open Products Facts", normalized.barcode, params.shopCategoryHint),
-    queryUpcItemDbTrial(normalized.barcode, params.shopCategoryHint)
+    queryOpenFactsHost("world.openproductsfacts.org", "Open Products Facts", normalized.barcode, params.shopCategoryHint)
   ]);
-  for (const res of attempts) {
+  for (const res of companionAttempts) {
     if (res.status === "fulfilled" && res.value) {
       return {
         found: true,
@@ -139718,6 +139777,17 @@ async function lookupProductByBarcode(params) {
         product: res.value.product
       };
     }
+  }
+  const upcMatch = await queryUpcItemDbTrial(normalized.barcode, params.shopCategoryHint);
+  if (upcMatch) {
+    return {
+      found: true,
+      barcode: normalized.barcode,
+      format: normalized.format,
+      source: upcMatch.source,
+      message: `Product found in ${upcMatch.source} for ${normalized.format} (${normalized.barcode}).`,
+      product: upcMatch.product
+    };
   }
   return {
     found: false,
@@ -139900,11 +139970,12 @@ async function runLiveApiHealthChecks(input2) {
       };
     }
   };
+  const GEMINI_HEALTH_MODEL = "gemini-3.5-flash-lite";
   const probeGemini = async () => {
     if (input2.geminiInitError) {
       return {
         id: "gemini-ai",
-        name: "Gemini Vision AI (gemini-4-hydrogen)",
+        name: `Gemini Vision AI (${GEMINI_HEALTH_MODEL})`,
         category: "AI & Media",
         status: "error",
         configured: true,
@@ -139918,7 +139989,7 @@ async function runLiveApiHealthChecks(input2) {
     if (!input2.geminiClient) {
       return {
         id: "gemini-ai",
-        name: "Gemini Vision AI (gemini-4-hydrogen)",
+        name: `Gemini Vision AI (${GEMINI_HEALTH_MODEL})`,
         category: "AI & Media",
         status: "not_configured",
         configured: false,
@@ -139932,14 +140003,14 @@ async function runLiveApiHealthChecks(input2) {
     const t0 = Date.now();
     try {
       await withProbeTimeout(
-        input2.geminiClient.models.get({ model: "gemini-4-hydrogen" }),
+        input2.geminiClient.models.get({ model: GEMINI_HEALTH_MODEL }),
         6e3,
         "Gemini models.get"
       );
       const latencyMs = Date.now() - t0;
       return {
         id: "gemini-ai",
-        name: "Gemini Vision AI (gemini-4-hydrogen)",
+        name: `Gemini Vision AI (${GEMINI_HEALTH_MODEL})`,
         category: "AI & Media",
         status: "healthy",
         configured: true,
@@ -139947,7 +140018,7 @@ async function runLiveApiHealthChecks(input2) {
         httpStatus: 200,
         errorDetails: null,
         lastSuccessfulCheck: recordOutcome("gemini-ai", "healthy", checkedAt),
-        requiredAction: "None \u2014 Gemini API key & model gemini-4-hydrogen are reachable."
+        requiredAction: `None \u2014 Gemini API key & model ${GEMINI_HEALTH_MODEL} are reachable.`
       };
     } catch (err) {
       const latencyMs = Date.now() - t0;
@@ -139958,7 +140029,7 @@ async function runLiveApiHealthChecks(input2) {
       const status = rawStatus === 404 || lower2.includes("not found") || lower2.includes("api_key_invalid") || rawStatus === 400 || rawStatus === 403 ? "error" : "degraded";
       return {
         id: "gemini-ai",
-        name: "Gemini Vision AI (gemini-4-hydrogen)",
+        name: `Gemini Vision AI (${GEMINI_HEALTH_MODEL})`,
         category: "AI & Media",
         status,
         configured: true,
@@ -139966,7 +140037,7 @@ async function runLiveApiHealthChecks(input2) {
         httpStatus: rawStatus,
         errorDetails: msg,
         lastSuccessfulCheck: recordOutcome("gemini-ai", status, checkedAt),
-        requiredAction: rawStatus === 403 || rawStatus === 400 || lower2.includes("api_key_invalid") ? "Check or regenerate GEMINI_API_KEY in Secrets / server environment variables." : rawStatus === 429 ? "Gemini quota limit hit \u2014 wait or attach a billing-enabled API key." : rawStatus === 404 ? "Verify model name gemini-4-hydrogen is enabled for this API key." : "Retry probe; check outbound HTTPS access to generativelanguage.googleapis.com."
+        requiredAction: rawStatus === 403 || rawStatus === 400 || lower2.includes("api_key_invalid") ? "Check or regenerate GEMINI_API_KEY in Secrets / server environment variables." : rawStatus === 429 ? "Gemini quota limit hit \u2014 wait or attach a billing-enabled API key." : rawStatus === 404 ? `Verify model name ${GEMINI_HEALTH_MODEL} is enabled for this API key.` : "Retry probe; check outbound HTTPS access to generativelanguage.googleapis.com."
       };
     }
   };
@@ -140050,11 +140121,12 @@ async function runLiveApiHealthChecks(input2) {
         configured: false,
         latencyMs: null,
         httpStatus: null,
-        errorDetails: "GEOAPIFY_API_KEY is not set; using OSM Nominatim / OSRM fallbacks.",
+        errorDetails: "GEOAPIFY_API_KEY is not set; using OSM Nominatim / OSRM / OSM tile fallbacks.",
         lastSuccessfulCheck: recordOutcome("geoapify", "not_configured", checkedAt),
-        requiredAction: "Optional: set GEOAPIFY_API_KEY in server environment variables (required on Vercel for Geoapify tiles/routing)."
+        requiredAction: "Optional: set a valid GEOAPIFY_API_KEY in server environment variables. OSM fallbacks are active."
       };
     }
+    const circuitOpen = Date.now() < (input2.geoapifyCircuitOpenUntil || 0);
     const t0 = Date.now();
     try {
       const r2 = await fetch(
@@ -140063,43 +140135,46 @@ async function runLiveApiHealthChecks(input2) {
       );
       const latencyMs = Date.now() - t0;
       if (r2.ok) {
+        const status2 = circuitOpen ? "degraded" : "healthy";
         return {
           id: "geoapify",
           name: "Geoapify Maps, Tiles & Geocoding API",
           category: "Maps & Routing",
-          status: "healthy",
+          status: status2,
           configured: true,
           latencyMs,
           httpStatus: r2.status,
-          errorDetails: null,
-          lastSuccessfulCheck: recordOutcome("geoapify", "healthy", checkedAt),
-          requiredAction: "None \u2014 Geoapify API is healthy."
+          errorDetails: circuitOpen ? "Circuit breaker active from a prior 401/403/429; live probe just succeeded." : null,
+          lastSuccessfulCheck: recordOutcome("geoapify", status2, checkedAt),
+          requiredAction: circuitOpen ? "Circuit breaker resets automatically within 5 minutes." : "None \u2014 Geoapify API is healthy."
         };
       }
+      const isAuthOrQuota = r2.status === 401 || r2.status === 403 || r2.status === 429;
+      const status = isAuthOrQuota ? "degraded" : "error";
       return {
         id: "geoapify",
         name: "Geoapify Maps, Tiles & Geocoding API",
         category: "Maps & Routing",
-        status: "error",
+        status,
         configured: true,
         latencyMs,
         httpStatus: r2.status,
-        errorDetails: `Geoapify returned HTTP ${r2.status}`,
-        lastSuccessfulCheck: recordOutcome("geoapify", "error", checkedAt),
-        requiredAction: r2.status === 401 || r2.status === 403 ? "Verify GEOAPIFY_API_KEY is active and valid in Geoapify dashboard." : r2.status === 429 ? "Geoapify daily credit limit reached \u2014 check plan quota." : "Retry shortly or inspect Geoapify service status."
+        errorDetails: isAuthOrQuota ? `Geoapify returned HTTP ${r2.status}; automatic OSM Nominatim / OSRM / raster tile fallback is active.` : `Geoapify returned HTTP ${r2.status}`,
+        lastSuccessfulCheck: recordOutcome("geoapify", status, checkedAt),
+        requiredAction: r2.status === 401 || r2.status === 403 ? "Update or remove invalid GEOAPIFY_API_KEY in server env vars (check allowed domains/restrictions in Geoapify dashboard). OSM fallback remains active." : r2.status === 429 ? "Geoapify daily credit limit reached \u2014 OSM fallback remains active until reset." : "Retry shortly or inspect Geoapify service status."
       };
     } catch (err) {
       return {
         id: "geoapify",
         name: "Geoapify Maps, Tiles & Geocoding API",
         category: "Maps & Routing",
-        status: "error",
+        status: "degraded",
         configured: true,
         latencyMs: Date.now() - t0,
         httpStatus: null,
-        errorDetails: sanitizeErrorText(err),
-        lastSuccessfulCheck: recordOutcome("geoapify", "error", checkedAt),
-        requiredAction: "Check outbound network access to api.geoapify.com."
+        errorDetails: `${sanitizeErrorText(err)} (OSM fallback active)`,
+        lastSuccessfulCheck: recordOutcome("geoapify", "degraded", checkedAt),
+        requiredAction: "Check outbound network access to api.geoapify.com; OSM fallback stays active."
       };
     }
   };
@@ -140165,54 +140240,83 @@ async function runLiveApiHealthChecks(input2) {
     }
   };
   const probePublicHttp = async (opts) => {
+    const maxRetries = Math.min(Math.max(opts.maxRetries ?? 1, 0), 1);
     const t0 = Date.now();
-    try {
-      const r2 = await fetch(opts.url, {
-        headers: opts.headers,
-        signal: AbortSignal.timeout(5e3)
-      });
-      const latencyMs = Date.now() - t0;
-      if (r2.ok) {
+    let lastHttpStatus = null;
+    let lastErr = "";
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      try {
+        const r2 = await fetch(opts.url, {
+          headers: opts.headers,
+          signal: AbortSignal.timeout(5e3)
+        });
+        lastHttpStatus = r2.status;
+        const latencyMs = Date.now() - t0;
+        if (r2.ok) {
+          if (opts.validateJson) {
+            const parsed = await r2.json().catch(() => null);
+            if (!opts.validateJson(parsed)) {
+              return {
+                id: opts.id,
+                name: opts.name,
+                category: opts.category,
+                status: "degraded",
+                configured: true,
+                latencyMs,
+                httpStatus: r2.status,
+                errorDetails: "Endpoint responded HTTP 200 but payload failed health validation.",
+                lastSuccessfulCheck: recordOutcome(opts.id, "degraded", checkedAt),
+                requiredAction: opts.requiredActionOnFail
+              };
+            }
+          }
+          return {
+            id: opts.id,
+            name: opts.name,
+            category: opts.category,
+            status: "healthy",
+            configured: true,
+            latencyMs,
+            httpStatus: r2.status,
+            errorDetails: null,
+            lastSuccessfulCheck: recordOutcome(opts.id, "healthy", checkedAt),
+            requiredAction: "None \u2014 public endpoint is reachable."
+          };
+        }
+        if (r2.status >= 500 && r2.status <= 599 && attempt < maxRetries) {
+          lastErr = `HTTP ${r2.status}`;
+          continue;
+        }
+        const status = opts.degradeOn429 && r2.status === 429 ? "degraded" : "error";
         return {
           id: opts.id,
           name: opts.name,
           category: opts.category,
-          status: "healthy",
+          status,
           configured: true,
           latencyMs,
           httpStatus: r2.status,
-          errorDetails: null,
-          lastSuccessfulCheck: recordOutcome(opts.id, "healthy", checkedAt),
-          requiredAction: "None \u2014 public endpoint is reachable."
+          errorDetails: `HTTP ${r2.status}${r2.status === 429 ? " (Rate limit exceeded)" : ""}`,
+          lastSuccessfulCheck: recordOutcome(opts.id, status, checkedAt),
+          requiredAction: opts.requiredActionOnFail
         };
+      } catch (err) {
+        lastErr = sanitizeErrorText(err);
+        if (attempt < maxRetries) continue;
       }
-      const status = opts.degradeOn429 && r2.status === 429 ? "degraded" : "error";
-      return {
-        id: opts.id,
-        name: opts.name,
-        category: opts.category,
-        status,
-        configured: true,
-        latencyMs,
-        httpStatus: r2.status,
-        errorDetails: `HTTP ${r2.status}${r2.status === 429 ? " (Rate limit exceeded)" : ""}`,
-        lastSuccessfulCheck: recordOutcome(opts.id, status, checkedAt),
-        requiredAction: opts.requiredActionOnFail
-      };
-    } catch (err) {
-      return {
-        id: opts.id,
-        name: opts.name,
-        category: opts.category,
-        status: "error",
-        configured: true,
-        latencyMs: Date.now() - t0,
-        httpStatus: null,
-        errorDetails: sanitizeErrorText(err),
-        lastSuccessfulCheck: recordOutcome(opts.id, "error", checkedAt),
-        requiredAction: opts.requiredActionOnFail
-      };
     }
+    return {
+      id: opts.id,
+      name: opts.name,
+      category: opts.category,
+      status: "error",
+      configured: true,
+      latencyMs: Date.now() - t0,
+      httpStatus: lastHttpStatus,
+      errorDetails: lastErr || "Request failed.",
+      lastSuccessfulCheck: recordOutcome(opts.id, "error", checkedAt),
+      requiredAction: opts.requiredActionOnFail
+    };
   };
   const probeBgRemoval = async () => {
     const status = getBgRemovalProviderStatus();
@@ -140295,8 +140399,9 @@ async function runLiveApiHealthChecks(input2) {
       id: "open-food-facts",
       name: "Open Food Facts Barcode Catalog",
       category: "Public Catalog",
-      url: "https://world.openfoodfacts.org/api/v2/product/8901058000290.json?fields=product_name",
-      headers: { "User-Agent": "OPM-MART-Catalog/1.0 (+https://opmmart.local)" },
+      url: "https://world.openfoodfacts.org/api/v2/product/8901058000290.json?fields=product_name,status",
+      headers: { "User-Agent": "OPM-MART-Catalog/1.0 (+https://opg-mart.vercel.app)" },
+      validateJson: (data) => typeof data === "object" && data !== null && Number(data.status) === 1 && Boolean(data.product),
       requiredActionOnFail: "Open Food Facts unreachable; manual/AI photo product entry remains available."
     }),
     probeUpcItemDb()
@@ -140613,12 +140718,38 @@ function unregisterServerFcmDevice(params) {
   return true;
 }
 function getPublicVapidKey() {
-  const raw = String(process.env.VITE_FIREBASE_VAPID_KEY || "").trim();
+  const raw = String(
+    process.env.VITE_FIREBASE_VAPID_KEY || process.env.FIREBASE_VAPID_KEY || ""
+  ).trim();
   if (!raw || /^(?:my_|your_|replace_|todo)/i.test(raw)) return "";
   return raw;
 }
 function isVapidEnvConfigured() {
   return Boolean(getPublicVapidKey());
+}
+function resolveSafeAppBaseUrl(req) {
+  const originHeader = req && typeof req.headers.origin === "string" ? req.headers.origin.trim() : "";
+  if (originHeader && /^https?:\/\//i.test(originHeader)) {
+    return originHeader.replace(/\/+$/, "");
+  }
+  const appUrlRaw = String(process.env.APP_URL || "").trim();
+  if (appUrlRaw && !/^(?:my_|your_|replace_|todo)/i.test(appUrlRaw) && /^https?:\/\//i.test(appUrlRaw)) {
+    return appUrlRaw.replace(/\/+$/, "");
+  }
+  if (req) {
+    const hostHeader = String(req.headers["x-forwarded-host"] || req.headers.host || "").split(",")[0].trim();
+    const protoHeader = String(req.headers["x-forwarded-proto"] || "https").split(",")[0].trim();
+    if (hostHeader && /^[a-z0-9.-]+(?::\d+)?$/i.test(hostHeader)) {
+      const proto = protoHeader === "http" ? "http" : "https";
+      return `${proto}://${hostHeader}`;
+    }
+  }
+  return void 0;
+}
+function detectServerRuntimeKind() {
+  if (process.env.VERCEL === "1") return "vercel";
+  if (process.env.K_SERVICE || process.env.CLOUD_RUN_TIMEOUT_SECONDS) return "cloud-run";
+  return "node";
 }
 async function sendMulticastFcmPush(params) {
   if (params.targets.length === 0) {
@@ -140667,7 +140798,14 @@ async function sendMulticastFcmPush(params) {
       },
       android: {
         priority: "high",
-        ttl: 86400 * 1e3
+        ttl: 86400 * 1e3,
+        notification: {
+          channelId: "opm_mart_orders",
+          title: params.title,
+          body: params.body,
+          sound: "default",
+          tag: pushTag
+        }
       },
       webpush: {
         headers: {
@@ -140745,7 +140883,18 @@ function handleGoogleHttpFailure(status, context) {
     console.warn(`[google-maps:${context}] HTTP ${status}; temporarily falling back for 5m.`);
   }
 }
-var geoapifyApiKey = (process.env.GEOAPIFY_API_KEY || "").trim().replace(/^GEOAPIFY_API_KEY=/i, "").replace(/^['"]+|['"]+$/g, "").trim();
+var rawGeoapifyKey = (process.env.GEOAPIFY_API_KEY || "").trim().replace(/^GEOAPIFY_API_KEY=/i, "").replace(/^['"]+|['"]+$/g, "").trim();
+var geoapifyApiKey = rawGeoapifyKey.length >= 20 && /^[a-zA-Z0-9_-]+$/.test(rawGeoapifyKey) && !/^(?:your_|my_|replace|placeholder|demo)/i.test(rawGeoapifyKey) ? rawGeoapifyKey : "";
+var geoapifyCircuitOpenUntil = 0;
+function isGeoapifyReady() {
+  return Boolean(geoapifyApiKey) && Date.now() > geoapifyCircuitOpenUntil;
+}
+function handleGeoapifyHttpFailure(status, context) {
+  if (status === 401 || status === 403 || status === 429) {
+    geoapifyCircuitOpenUntil = Date.now() + 5 * 60 * 1e3;
+    console.warn(`[geoapify:${context}] HTTP ${status}; circuit opened for 5m, falling back to OSM.`);
+  }
+}
 var rawGeminiKey = (process.env.GEMINI_API_KEY || "").trim().replace(/^GEMINI_API_KEY=/i, "").replace(/^['"]+|['"]+$/g, "").trim();
 var geminiApiKey = rawGeminiKey && rawGeminiKey !== "MY_GEMINI_API_KEY" ? rawGeminiKey : "";
 var cachedGeminiClient;
@@ -140938,7 +141087,7 @@ async function fetchRoadRouteServer(fromLat, fromLng, toLat, toLng) {
       providerErrors.push(err instanceof Error ? err.message : "Google Routes request failed");
     }
   }
-  if (geoapifyApiKey) {
+  if (isGeoapifyReady()) {
     try {
       const waypointsParam = encodeURIComponent(`${fromLat},${fromLng}|${toLat},${toLng}`);
       const url2 = `https://api.geoapify.com/v1/routing?waypoints=${waypointsParam}&mode=motorcycle&apiKey=${encodeURIComponent(geoapifyApiKey)}`;
@@ -140998,6 +141147,7 @@ async function fetchRoadRouteServer(fromLat, fromLng, toLat, toLng) {
           }
         }
       } else {
+        handleGeoapifyHttpFailure(r2.status, "routing");
         providerErrors.push(`Geoapify HTTP ${r2.status}`);
       }
     } catch (err) {
@@ -141133,7 +141283,7 @@ async function fetchRoadDistancesBatchServer(originLat, originLng, candidates) {
     } catch {
     }
   }
-  if (geoapifyApiKey && remainingGroups.length > 0) {
+  if (isGeoapifyReady() && remainingGroups.length > 0) {
     try {
       const matrixRes = await fetch(
         `https://api.geoapify.com/v1/routematrix?apiKey=${encodeURIComponent(geoapifyApiKey)}`,
@@ -141175,6 +141325,8 @@ async function fetchRoadDistancesBatchServer(originLat, originLng, candidates) {
           });
           remainingGroups = unresolved;
         }
+      } else {
+        handleGeoapifyHttpFailure(matrixRes.status, "routematrix");
       }
     } catch {
     }
@@ -141712,9 +141864,10 @@ function createApiApp() {
       googleMapsConfigured: Boolean(googleMapsApiKey),
       googleMapsCircuitOpen: Date.now() < googleMapsCircuitOpenUntil,
       geoapifyConfigured: Boolean(geoapifyApiKey),
+      geoapifyCircuitOpen: Date.now() < geoapifyCircuitOpenUntil,
       aiConfigured: geminiReady,
       vapidConfigured: isVapidEnvConfigured(),
-      mapStyle: googleMapsApiKey ? "google-maps" : "osm-bright",
+      mapStyle: googleMapsApiKey ? "google-maps" : isGeoapifyReady() ? "osm-bright" : "osm-standard",
       routeMode: "two-wheeler-drive",
       diagnostics: {
         runtime: {
@@ -141781,6 +141934,7 @@ function createApiApp() {
         googleMapsApiKey,
         googleMapsCircuitOpenUntil,
         geoapifyApiKey,
+        geoapifyCircuitOpenUntil,
         geminiClient: getGeminiClient(),
         geminiInitError,
         stripeClient: getStripeClient(),
@@ -141923,7 +142077,7 @@ function createApiApp() {
       );
       return;
     }
-    const baseUrl = typeof req.headers.origin === "string" && req.headers.origin || process.env.APP_URL || void 0;
+    const baseUrl = resolveSafeAppBaseUrl(req);
     const result = await sendMulticastFcmPush({
       targets,
       title: parsed.data.title,
@@ -141982,14 +142136,23 @@ function createApiApp() {
       (acc, list) => acc + list.length,
       0
     );
+    const runtimeKind = detectServerRuntimeKind();
+    const hasExplicitAdcEnv = Boolean(
+      process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim()
+    );
+    const credentialStatus = fcmProbeStatus === "authorized" ? "ready" : fcmProbeMessage.toLowerCase().includes("could not load the default credentials") || fcmProbeMessage.toLowerCase().includes("invalid-credential") ? "missing_adc" : fcmProbeStatus === "iam_denied" ? "iam_denied" : "error";
+    res.setHeader("Cache-Control", "no-store");
     res.json({
       projectId: firebaseConfig.projectId,
+      runtime: runtimeKind,
+      hasExplicitAdcEnv,
+      credentialStatus,
       vapidKeyConfigured: isVapidEnvConfigured(),
       adminSdkInitialized: Boolean(appInstance && messagingInstance),
       cloudFunctionsConfigured: true,
       fcmApiAuthorized,
       fcmProbeStatus,
-      fcmProbeMessage,
+      fcmProbeMessage: redactSensitiveText(fcmProbeMessage),
       serverCachedTokens: totalServerCachedTokens,
       checkedAt: (/* @__PURE__ */ new Date()).toISOString()
     });
@@ -142045,7 +142208,7 @@ function createApiApp() {
       );
       return;
     }
-    const baseUrl = typeof req.headers.origin === "string" && req.headers.origin || process.env.APP_URL || void 0;
+    const baseUrl = resolveSafeAppBaseUrl(req);
     const result = await sendMulticastFcmPush({
       targets: targetList,
       title: parsed.data.title,
@@ -142947,13 +143110,6 @@ ${linkContext.summaryText}
     }
   }));
   app.get("/api/geoapify/tile/:z/:x/:yFile", asyncHandler(async (req, res) => {
-    if (!geoapifyApiKey) {
-      res.status(503).json({
-        configured: false,
-        error: "GEOAPIFY_API_KEY is not configured in server secrets."
-      });
-      return;
-    }
     const zNum = Number(req.params.z);
     const xNum = Number(req.params.x);
     const yMatch = /^(\d+)(@2x)?\.png$/.exec(String(req.params.yFile || ""));
@@ -142961,20 +143117,51 @@ ${linkContext.summaryText}
       res.status(400).json({ error: "Invalid tile coordinates." });
       return;
     }
+    const yNum = Number(yMatch[1]);
+    const serveOsmFallbackTile = async (reason) => {
+      try {
+        const osmTileUrl = `https://tile.openstreetmap.org/${zNum}/${xNum}/${yNum}.png`;
+        const osmRes = await fetch(osmTileUrl, {
+          headers: { "User-Agent": "OPM-MART-Marketplace/1.0 (+https://opg-mart.vercel.app)" },
+          signal: AbortSignal.timeout(6e3)
+        });
+        if (osmRes.ok) {
+          const buffer = Buffer.from(await osmRes.arrayBuffer());
+          res.setHeader("Content-Type", osmRes.headers.get("content-type") || "image/png");
+          res.setHeader("Cache-Control", "public, max-age=86400");
+          res.setHeader("X-Tile-Provider", "osm-fallback");
+          res.setHeader("X-Tile-Fallback-Reason", reason);
+          res.send(buffer);
+          return;
+        }
+      } catch {
+      }
+      res.status(503).json({
+        configured: isGeoapifyReady(),
+        fallback: "osm",
+        error: "Map tile servers are temporarily unavailable."
+      });
+    };
+    if (!isGeoapifyReady()) {
+      await serveOsmFallbackTile(geoapifyApiKey ? "geoapify-circuit-open" : "geoapify-not-configured");
+      return;
+    }
     const yPart = `${yMatch[1]}${yMatch[2] || ""}.png`;
     const tileUrl = `https://maps.geoapify.com/v1/tile/osm-bright/${zNum}/${xNum}/${yPart}?apiKey=${encodeURIComponent(geoapifyApiKey)}`;
     try {
-      const tileRes = await fetch(tileUrl, { signal: AbortSignal.timeout(8e3) });
+      const tileRes = await fetch(tileUrl, { signal: AbortSignal.timeout(5e3) });
       if (!tileRes.ok) {
-        res.status(tileRes.status).json({ error: "Failed to load Geoapify map tile." });
+        handleGeoapifyHttpFailure(tileRes.status, "tile");
+        await serveOsmFallbackTile(`geoapify-http-${tileRes.status}`);
         return;
       }
       const buffer = Buffer.from(await tileRes.arrayBuffer());
       res.setHeader("Content-Type", tileRes.headers.get("content-type") || "image/png");
       res.setHeader("Cache-Control", "public, max-age=86400");
+      res.setHeader("X-Tile-Provider", "geoapify");
       res.send(buffer);
     } catch {
-      res.status(502).json({ error: "Geoapify tile server unreachable." });
+      await serveOsmFallbackTile("geoapify-network-error");
     }
   }));
   const REGIONAL_PIN_DIRECTORY = {
@@ -143308,12 +143495,18 @@ ${linkContext.summaryText}
             signal: AbortSignal.timeout(1800)
           }
         ).then((r2) => r2.ok ? parseUpstreamJsonSafely(r2).then((d) => Array.isArray(d) ? d : []) : []),
-        geoapifyApiKey ? fetch(
+        isGeoapifyReady() ? fetch(
           `https://api.geoapify.com/v1/geocode/search?text=${encodeURIComponent(
             `${pin}, India`
           )}&type=postcode&filter=countrycode:in&lang=en&limit=3&apiKey=${encodeURIComponent(geoapifyApiKey)}`,
           { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(1800) }
-        ).then((r2) => r2.ok ? parseUpstreamJsonSafely(r2) : null) : Promise.resolve(null)
+        ).then((r2) => {
+          if (!r2.ok) {
+            handleGeoapifyHttpFailure(r2.status, "pincode");
+            return null;
+          }
+          return parseUpstreamJsonSafely(r2);
+        }) : Promise.resolve(null)
       ]);
       const postalJson = postalResult.status === "fulfilled" ? postalResult.value : null;
       const postOffices = postalJson?.[0]?.PostOffice || [];
@@ -143862,13 +144055,16 @@ ${linkContext.summaryText}
       }).filter((item) => item.score >= 0 || item.isSpecificMatch);
     };
     const fetchGeoapifyHits = async (qText) => {
-      if (!geoapifyApiKey || !qText) return [];
+      if (!isGeoapifyReady() || !qText) return [];
       const url2 = `https://api.geoapify.com/v1/geocode/search?text=${encodeURIComponent(qText)}&filter=countrycode:in&lang=en&limit=6&apiKey=${encodeURIComponent(geoapifyApiKey)}`;
       const r2 = await fetch(url2, {
         headers: { Accept: "application/json" },
         signal: AbortSignal.timeout(2500)
       }).catch(() => null);
-      if (!r2 || !r2.ok) return [];
+      if (!r2 || !r2.ok) {
+        if (r2) handleGeoapifyHttpFailure(r2.status, "geocode");
+        return [];
+      }
       const body = await parseUpstreamJsonSafely(r2) || {};
       return scoreGeoapifyFeatures(body.features || []);
     };
@@ -143924,7 +144120,7 @@ ${linkContext.summaryText}
           if (qPrimary) wave1Tasks.push(fetchGoogleGeocodeHits(qPrimary));
           if (qSecondary && qSecondary !== qPrimary) wave1Tasks.push(fetchGoogleGeocodeHits(qSecondary));
         }
-        if (geoapifyApiKey) {
+        if (isGeoapifyReady()) {
           if (qPrimary) wave1Tasks.push(fetchGeoapifyHits(qPrimary));
           if (qSecondary) wave1Tasks.push(fetchGeoapifyHits(qSecondary));
           if (specificQueries[2]) wave1Tasks.push(fetchGeoapifyHits(specificQueries[2]));
@@ -143933,7 +144129,7 @@ ${linkContext.summaryText}
           wave1Tasks.push(
             fetchNominatimHits(
               qPrimary,
-              isGoogleMapsReady() || geoapifyApiKey ? "nominatim-fallback" : "nominatim"
+              isGoogleMapsReady() || isGeoapifyReady() ? "nominatim-fallback" : "nominatim"
             )
           );
         }
@@ -143952,11 +144148,11 @@ ${linkContext.summaryText}
         const wave2Tasks = [];
         for (const qBroad of broadQueries.slice(0, 2)) {
           if (isGoogleMapsReady()) wave2Tasks.push(fetchGoogleGeocodeHits(qBroad));
-          if (geoapifyApiKey) wave2Tasks.push(fetchGeoapifyHits(qBroad));
+          if (isGeoapifyReady()) wave2Tasks.push(fetchGeoapifyHits(qBroad));
           wave2Tasks.push(
             fetchNominatimHits(
               qBroad,
-              isGoogleMapsReady() || geoapifyApiKey ? "nominatim-fallback" : "nominatim"
+              isGoogleMapsReady() || isGeoapifyReady() ? "nominatim-fallback" : "nominatim"
             )
           );
         }
@@ -144064,12 +144260,13 @@ ${linkContext.summaryText}
             }
           }
         }
-        if (geoapifyApiKey) {
+        if (isGeoapifyReady()) {
           const url2 = `https://api.geoapify.com/v1/geocode/reverse?lat=${lat}&lon=${lng}&lang=en&apiKey=${encodeURIComponent(geoapifyApiKey)}`;
           const r2 = await fetch(url2, {
             headers: { Accept: "application/json" },
             signal: AbortSignal.timeout(2200)
           }).catch(() => null);
+          if (r2 && !r2.ok) handleGeoapifyHttpFailure(r2.status, "reverse");
           if (r2?.ok) {
             const data = await parseUpstreamJsonSafely(r2);
             const props = data?.features?.[0]?.properties;
@@ -144231,8 +144428,8 @@ ${linkContext.summaryText}
     }
     if (structured.isPinOnly || (structured.cleanedPlaceQuery || searchText).length < 2) {
       res.json({
-        configured: isGoogleMapsReady() || Boolean(geoapifyApiKey),
-        provider: isGoogleMapsReady() ? "google-places" : "geoapify",
+        configured: isGoogleMapsReady() || isGeoapifyReady() || true,
+        provider: isGoogleMapsReady() ? "google-places" : isGeoapifyReady() ? "geoapify" : "nominatim",
         suggestions: []
       });
       return;
@@ -144368,13 +144565,16 @@ ${linkContext.summaryText}
           return out2;
         };
         const fetchGeoapifyAutocomplete = async (q) => {
-          if (!geoapifyApiKey || q.length < 2) return [];
+          if (!isGeoapifyReady() || q.length < 2) return [];
           const url2 = `https://api.geoapify.com/v1/geocode/autocomplete?text=${encodeURIComponent(q)}&filter=countrycode:in&lang=en&limit=6&apiKey=${encodeURIComponent(geoapifyApiKey)}`;
           const r2 = await fetch(url2, {
             headers: { Accept: "application/json" },
             signal: AbortSignal.timeout(2200)
           }).catch(() => null);
-          if (!r2 || !r2.ok) return [];
+          if (!r2 || !r2.ok) {
+            if (r2) handleGeoapifyHttpFailure(r2.status, "autocomplete");
+            return [];
+          }
           const data = await parseUpstreamJsonSafely(r2) || {};
           const out2 = [];
           for (const f3 of data.features || []) {
@@ -144454,13 +144654,13 @@ ${linkContext.summaryText}
         };
         const googleRes = isGoogleMapsReady() ? await fetchGooglePlacesAutocomplete(primaryQuery) : [];
         const [geoRes, osmRes] = googleRes.length >= 2 ? [[], []] : await Promise.all([
-          geoapifyApiKey ? fetchGeoapifyAutocomplete(primaryQuery) : Promise.resolve([]),
+          isGeoapifyReady() ? fetchGeoapifyAutocomplete(primaryQuery) : Promise.resolve([]),
           fetchOsmAutocomplete(primaryQuery)
         ]);
         const suggestions = [...googleRes, ...geoRes, ...osmRes];
-        const providerUsed = googleRes.length > 0 ? "google-places" : geoRes.length > 0 ? "geoapify" : osmRes.length > 0 ? "nominatim" : "google-places";
+        const providerUsed = googleRes.length > 0 ? "google-places" : geoRes.length > 0 ? "geoapify" : osmRes.length > 0 ? "nominatim" : "nominatim";
         const out = {
-          configured: isGoogleMapsReady() || Boolean(geoapifyApiKey) || suggestions.length > 0,
+          configured: isGoogleMapsReady() || isGeoapifyReady() || suggestions.length > 0,
           provider: providerUsed,
           suggestions: dedupeSuggestions(suggestions)
         };

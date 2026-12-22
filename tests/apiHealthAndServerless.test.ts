@@ -113,6 +113,9 @@ test('runLiveApiHealthChecks reports honest statuses and redacts sensitive secre
     if (url.includes('api.upcitemdb.com')) {
       return new Response(JSON.stringify({ code: 'EXCEED_LIMIT' }), { status: 429 });
     }
+    if (url.includes('world.openfoodfacts.org')) {
+      return new Response(JSON.stringify({ status: 1, product: { product_name: 'Maggi' } }), { status: 200 });
+    }
     return new Response(JSON.stringify({ status: 'ok' }), { status: 200 });
   }) as typeof fetch;
 
@@ -153,6 +156,7 @@ test('runLiveApiHealthChecks reports honest statuses and redacts sensitive secre
     assert.equal(byId.get('firebase-fcm')?.status, 'error');
 
     assert.equal(byId.get('gemini-ai')?.status, 'error');
+    assert.match(byId.get('gemini-ai')?.name || '', /gemini-3\.5-flash-lite/);
     const gemErr = byId.get('gemini-ai')?.errorDetails || '';
     assert.doesNotMatch(gemErr, /AIzaSyAbCdEfGhIjKlMnOpQrStUvWxYz1234567890/);
     assert.doesNotMatch(gemErr, /secretTokenValue/);
@@ -169,6 +173,78 @@ test('runLiveApiHealthChecks reports honest statuses and redacts sensitive secre
     assert.equal(byId.get('osrm-routing')?.status, 'healthy');
     assert.equal(byId.get('india-post')?.status, 'healthy');
     assert.equal(byId.get('open-food-facts')?.status, 'healthy');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('runLiveApiHealthChecks treats Geoapify HTTP 401 as degraded with OSM fallback and catches Open Food Facts 404/invalid payload', async () => {
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.includes('api.geoapify.com')) {
+      return new Response('Unauthorized', { status: 401 });
+    }
+    if (url.includes('world.openfoodfacts.org')) {
+      return new Response(JSON.stringify({ status: 0, status_verbose: 'product not found' }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ status: 'ok' }), { status: 200 });
+  }) as typeof fetch;
+
+  try {
+    const report = await runLiveApiHealthChecks({
+      projectId: 'opg-marts',
+      databaseId: 'ai-studio-opmmart-0b17adb6-6fdf-4a57-b79e-0fa825003dd8',
+      vapidConfigured: true,
+      googleMapsApiKey: '',
+      googleMapsCircuitOpenUntil: 0,
+      geoapifyApiKey: 'validLookingButRejectedKey12345',
+      geoapifyCircuitOpenUntil: 0,
+      geminiClient: null,
+      geminiInitError: null,
+      stripeClient: null,
+      stripeInitError: null,
+      adminAuthReady: true,
+      adminAuthError: null,
+      adminMessaging: null,
+      adminMessagingError: null,
+      serverCachedFcmTokens: 0,
+    });
+
+    const byId = new Map(report.checks.map((c) => [c.id, c]));
+    assert.equal(byId.get('geoapify')?.status, 'degraded');
+    assert.equal(byId.get('geoapify')?.httpStatus, 401);
+    assert.match(byId.get('geoapify')?.errorDetails || '', /OSM/i);
+    assert.equal(byId.get('open-food-facts')?.status, 'degraded');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('lookupProductByBarcode queries Open Food Facts first and skips UPCitemdb when Open Food Facts matches', async () => {
+  const { lookupProductByBarcode } = await import('../server/barcodeLookupService.ts');
+  const origFetch = globalThis.fetch;
+  const calledHosts: string[] = [];
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    calledHosts.push(new URL(url).host);
+    if (url.includes('world.openfoodfacts.org')) {
+      return new Response(
+        JSON.stringify({
+          status: 1,
+          product: { product_name: 'Maggi 2-Minute Noodles', brands: 'Nestle', quantity: '70g' },
+        }),
+        { status: 200 }
+      );
+    }
+    throw new Error(`Should not have called fallback host: ${url}`);
+  }) as typeof fetch;
+
+  try {
+    const res = await lookupProductByBarcode({ barcode: '8901058000290' });
+    assert.equal(res.found, true);
+    assert.equal(res.source, 'Open Food Facts');
+    assert.deepEqual(calledHosts, ['world.openfoodfacts.org']);
   } finally {
     globalThis.fetch = origFetch;
   }

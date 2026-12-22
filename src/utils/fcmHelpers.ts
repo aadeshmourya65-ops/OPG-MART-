@@ -92,6 +92,10 @@ export function isFcmPermissionOrCredentialError(codeOrMsg?: string): boolean {
     s.includes('caller does not have permission') ||
     s.includes('mismatched-credential') ||
     s.includes('sender-id-mismatch') ||
+    s.includes('invalid-credential') ||
+    s.includes('could not load the default credentials') ||
+    s.includes('oauth2 access token') ||
+    s.includes('cloudmessaging.messages.create') ||
     s.includes('cloud messaging api')
   );
 }

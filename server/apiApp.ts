@@ -414,13 +414,45 @@ function unregisterServerFcmDevice(params: { uid: string; id?: string; token?: s
 }
 
 function getPublicVapidKey(): string {
-  const raw = String(process.env.VITE_FIREBASE_VAPID_KEY || '').trim();
+  const raw = String(
+    process.env.VITE_FIREBASE_VAPID_KEY || process.env.FIREBASE_VAPID_KEY || ''
+  ).trim();
   if (!raw || /^(?:my_|your_|replace_|todo)/i.test(raw)) return '';
   return raw;
 }
 
 function isVapidEnvConfigured(): boolean {
   return Boolean(getPublicVapidKey());
+}
+
+function resolveSafeAppBaseUrl(req?: express.Request): string | undefined {
+  const originHeader = req && typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+  if (originHeader && /^https?:\/\//i.test(originHeader)) {
+    return originHeader.replace(/\/+$/, '');
+  }
+  const appUrlRaw = String(process.env.APP_URL || '').trim();
+  if (appUrlRaw && !/^(?:my_|your_|replace_|todo)/i.test(appUrlRaw) && /^https?:\/\//i.test(appUrlRaw)) {
+    return appUrlRaw.replace(/\/+$/, '');
+  }
+  if (req) {
+    const hostHeader = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+      .split(',')[0]
+      .trim();
+    const protoHeader = String(req.headers['x-forwarded-proto'] || 'https')
+      .split(',')[0]
+      .trim();
+    if (hostHeader && /^[a-z0-9.-]+(?::\d+)?$/i.test(hostHeader)) {
+      const proto = protoHeader === 'http' ? 'http' : 'https';
+      return `${proto}://${hostHeader}`;
+    }
+  }
+  return undefined;
+}
+
+function detectServerRuntimeKind(): 'vercel' | 'cloud-run' | 'node' {
+  if (process.env.VERCEL === '1') return 'vercel';
+  if (process.env.K_SERVICE || process.env.CLOUD_RUN_TIMEOUT_SECONDS) return 'cloud-run';
+  return 'node';
 }
 
 async function sendMulticastFcmPush(params: {
@@ -468,7 +500,8 @@ async function sendMulticastFcmPush(params: {
       throw new Error(adminMessagingInitError || 'Firebase Admin Messaging is unavailable.');
     }
     // Data-first WebPush payload so public/firebase-messaging-sw.js onBackgroundMessage
-    // handles background/locked-screen display and foreground onMessage runs without OS auto-duplicates.
+    // owns Web/PWA notifications without duplicate OS banners, plus Android notification
+    // channel metadata for native Android FCM background/tray display.
     const response = await messaging.sendEachForMulticast({
       tokens: params.targets.map((t) => t.token),
       data: {
@@ -484,6 +517,13 @@ async function sendMulticastFcmPush(params: {
       android: {
         priority: 'high',
         ttl: 86400 * 1000,
+        notification: {
+          channelId: 'opm_mart_orders',
+          title: params.title,
+          body: params.body,
+          sound: 'default',
+          tag: pushTag,
+        },
       },
       webpush: {
         headers: {
@@ -578,11 +618,27 @@ function handleGoogleHttpFailure(status: number, context: string) {
   }
 }
 
-const geoapifyApiKey = (process.env.GEOAPIFY_API_KEY || '')
+const rawGeoapifyKey = (process.env.GEOAPIFY_API_KEY || '')
   .trim()
   .replace(/^GEOAPIFY_API_KEY=/i, '')
   .replace(/^['"]+|['"]+$/g, '')
   .trim();
+const geoapifyApiKey =
+  rawGeoapifyKey.length >= 20 &&
+  /^[a-zA-Z0-9_-]+$/.test(rawGeoapifyKey) &&
+  !/^(?:your_|my_|replace|placeholder|demo)/i.test(rawGeoapifyKey)
+    ? rawGeoapifyKey
+    : '';
+let geoapifyCircuitOpenUntil = 0;
+function isGeoapifyReady(): boolean {
+  return Boolean(geoapifyApiKey) && Date.now() > geoapifyCircuitOpenUntil;
+}
+function handleGeoapifyHttpFailure(status: number, context: string) {
+  if (status === 401 || status === 403 || status === 429) {
+    geoapifyCircuitOpenUntil = Date.now() + 5 * 60 * 1000;
+    console.warn(`[geoapify:${context}] HTTP ${status}; circuit opened for 5m, falling back to OSM.`);
+  }
+}
 const rawGeminiKey = (process.env.GEMINI_API_KEY || '')
   .trim()
   .replace(/^GEMINI_API_KEY=/i, '')
@@ -934,7 +990,7 @@ async function fetchRoadRouteServer(
     }
   }
 
-  if (geoapifyApiKey) {
+  if (isGeoapifyReady()) {
     try {
       const waypointsParam = encodeURIComponent(`${fromLat},${fromLng}|${toLat},${toLng}`);
       const url = `https://api.geoapify.com/v1/routing?waypoints=${waypointsParam}&mode=motorcycle&apiKey=${encodeURIComponent(geoapifyApiKey)}`;
@@ -1000,6 +1056,7 @@ async function fetchRoadRouteServer(
           }
         }
       } else {
+        handleGeoapifyHttpFailure(r.status, 'routing');
         providerErrors.push(`Geoapify HTTP ${r.status}`);
       }
     } catch (err) {
@@ -1183,7 +1240,7 @@ async function fetchRoadDistancesBatchServer(
   }
 
   // 1) Try Geoapify Route Matrix (motorcycle mode) when API key is configured
-  if (geoapifyApiKey && remainingGroups.length > 0) {
+  if (isGeoapifyReady() && remainingGroups.length > 0) {
     try {
       const matrixRes = await fetch(
         `https://api.geoapify.com/v1/routematrix?apiKey=${encodeURIComponent(geoapifyApiKey)}`,
@@ -1230,6 +1287,8 @@ async function fetchRoadDistancesBatchServer(
           });
           remainingGroups = unresolved;
         }
+      } else {
+        handleGeoapifyHttpFailure(matrixRes.status, 'routematrix');
       }
     } catch {
       // Fall through to OSRM Table
@@ -1889,9 +1948,10 @@ export function createApiApp(): express.Express {
       googleMapsConfigured: Boolean(googleMapsApiKey),
       googleMapsCircuitOpen: Date.now() < googleMapsCircuitOpenUntil,
       geoapifyConfigured: Boolean(geoapifyApiKey),
+      geoapifyCircuitOpen: Date.now() < geoapifyCircuitOpenUntil,
       aiConfigured: geminiReady,
       vapidConfigured: isVapidEnvConfigured(),
-      mapStyle: googleMapsApiKey ? 'google-maps' : 'osm-bright',
+      mapStyle: googleMapsApiKey ? 'google-maps' : isGeoapifyReady() ? 'osm-bright' : 'osm-standard',
       routeMode: 'two-wheeler-drive',
       diagnostics: {
         runtime: {
@@ -1962,6 +2022,7 @@ export function createApiApp(): express.Express {
         googleMapsApiKey,
         googleMapsCircuitOpenUntil,
         geoapifyApiKey,
+        geoapifyCircuitOpenUntil,
         geminiClient: getGeminiClient(),
         geminiInitError,
         stripeClient: getStripeClient(),
@@ -2126,10 +2187,7 @@ export function createApiApp(): express.Express {
       return;
     }
 
-    const baseUrl =
-      (typeof req.headers.origin === 'string' && req.headers.origin) ||
-      process.env.APP_URL ||
-      undefined;
+    const baseUrl = resolveSafeAppBaseUrl(req);
 
     const result = await sendMulticastFcmPush({
       targets,
@@ -2202,14 +2260,32 @@ export function createApiApp(): express.Express {
       0
     );
 
+    const runtimeKind = detectServerRuntimeKind();
+    const hasExplicitAdcEnv = Boolean(
+      process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim()
+    );
+    const credentialStatus: 'ready' | 'missing_adc' | 'iam_denied' | 'error' =
+      fcmProbeStatus === 'authorized'
+        ? 'ready'
+        : fcmProbeMessage.toLowerCase().includes('could not load the default credentials') ||
+            fcmProbeMessage.toLowerCase().includes('invalid-credential')
+          ? 'missing_adc'
+          : fcmProbeStatus === 'iam_denied'
+            ? 'iam_denied'
+            : 'error';
+
+    res.setHeader('Cache-Control', 'no-store');
     res.json({
       projectId: firebaseConfig.projectId,
+      runtime: runtimeKind,
+      hasExplicitAdcEnv,
+      credentialStatus,
       vapidKeyConfigured: isVapidEnvConfigured(),
       adminSdkInitialized: Boolean(appInstance && messagingInstance),
       cloudFunctionsConfigured: true,
       fcmApiAuthorized,
       fcmProbeStatus,
-      fcmProbeMessage,
+      fcmProbeMessage: redactSensitiveText(fcmProbeMessage),
       serverCachedTokens: totalServerCachedTokens,
       checkedAt: new Date().toISOString(),
     });
@@ -2274,10 +2350,7 @@ export function createApiApp(): express.Express {
       return;
     }
 
-    const baseUrl =
-      (typeof req.headers.origin === 'string' && req.headers.origin) ||
-      process.env.APP_URL ||
-      undefined;
+    const baseUrl = resolveSafeAppBaseUrl(req);
 
     const result = await sendMulticastFcmPush({
       targets: targetList,
@@ -3319,16 +3392,8 @@ export function createApiApp(): express.Express {
     }
   }));
 
-  // Secure server-side Geoapify Raster Tile Proxy (osm-bright) — keeps GEOAPIFY_API_KEY off the client
+  // Secure server-side Geoapify Raster Tile Proxy (osm-bright) with automatic OSM tile fallback
   app.get('/api/geoapify/tile/:z/:x/:yFile', asyncHandler(async (req, res) => {
-    if (!geoapifyApiKey) {
-      res.status(503).json({
-        configured: false,
-        error: 'GEOAPIFY_API_KEY is not configured in server secrets.',
-      });
-      return;
-    }
-
     const zNum = Number(req.params.z);
     const xNum = Number(req.params.x);
     const yMatch = /^(\d+)(@2x)?\.png$/.exec(String(req.params.yFile || ''));
@@ -3344,21 +3409,55 @@ export function createApiApp(): express.Express {
       return;
     }
 
+    const yNum = Number(yMatch[1]);
+    const serveOsmFallbackTile = async (reason: string) => {
+      try {
+        const osmTileUrl = `https://tile.openstreetmap.org/${zNum}/${xNum}/${yNum}.png`;
+        const osmRes = await fetch(osmTileUrl, {
+          headers: { 'User-Agent': 'OPM-MART-Marketplace/1.0 (+https://opg-mart.vercel.app)' },
+          signal: AbortSignal.timeout(6000),
+        });
+        if (osmRes.ok) {
+          const buffer = Buffer.from(await osmRes.arrayBuffer());
+          res.setHeader('Content-Type', osmRes.headers.get('content-type') || 'image/png');
+          res.setHeader('Cache-Control', 'public, max-age=86400');
+          res.setHeader('X-Tile-Provider', 'osm-fallback');
+          res.setHeader('X-Tile-Fallback-Reason', reason);
+          res.send(buffer);
+          return;
+        }
+      } catch {
+        // Fall through to structured 503 response
+      }
+      res.status(503).json({
+        configured: isGeoapifyReady(),
+        fallback: 'osm',
+        error: 'Map tile servers are temporarily unavailable.',
+      });
+    };
+
+    if (!isGeoapifyReady()) {
+      await serveOsmFallbackTile(geoapifyApiKey ? 'geoapify-circuit-open' : 'geoapify-not-configured');
+      return;
+    }
+
     const yPart = `${yMatch[1]}${yMatch[2] || ''}.png`;
     const tileUrl = `https://maps.geoapify.com/v1/tile/osm-bright/${zNum}/${xNum}/${yPart}?apiKey=${encodeURIComponent(geoapifyApiKey)}`;
 
     try {
-      const tileRes = await fetch(tileUrl, { signal: AbortSignal.timeout(8000) });
+      const tileRes = await fetch(tileUrl, { signal: AbortSignal.timeout(5000) });
       if (!tileRes.ok) {
-        res.status(tileRes.status).json({ error: 'Failed to load Geoapify map tile.' });
+        handleGeoapifyHttpFailure(tileRes.status, 'tile');
+        await serveOsmFallbackTile(`geoapify-http-${tileRes.status}`);
         return;
       }
       const buffer = Buffer.from(await tileRes.arrayBuffer());
       res.setHeader('Content-Type', tileRes.headers.get('content-type') || 'image/png');
       res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.setHeader('X-Tile-Provider', 'geoapify');
       res.send(buffer);
     } catch {
-      res.status(502).json({ error: 'Geoapify tile server unreachable.' });
+      await serveOsmFallbackTile('geoapify-network-error');
     }
   }));
 
@@ -3696,13 +3795,19 @@ export function createApiApp(): express.Express {
             signal: AbortSignal.timeout(1800),
           }
         ).then((r) => (r.ok ? parseUpstreamJsonSafely(r).then((d) => (Array.isArray(d) ? d : [])) : [])),
-        geoapifyApiKey
+        isGeoapifyReady()
           ? fetch(
               `https://api.geoapify.com/v1/geocode/search?text=${encodeURIComponent(
                 `${pin}, India`
               )}&type=postcode&filter=countrycode:in&lang=en&limit=3&apiKey=${encodeURIComponent(geoapifyApiKey)}`,
               { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(1800) }
-            ).then((r) => (r.ok ? parseUpstreamJsonSafely(r) : null))
+            ).then((r) => {
+              if (!r.ok) {
+                handleGeoapifyHttpFailure(r.status, 'pincode');
+                return null;
+              }
+              return parseUpstreamJsonSafely(r);
+            })
           : Promise.resolve(null),
       ]);
 
@@ -4574,13 +4679,16 @@ export function createApiApp(): express.Express {
     };
 
     const fetchGeoapifyHits = async (qText: string): Promise<CandidateHit[]> => {
-      if (!geoapifyApiKey || !qText) return [];
+      if (!isGeoapifyReady() || !qText) return [];
       const url = `https://api.geoapify.com/v1/geocode/search?text=${encodeURIComponent(qText)}&filter=countrycode:in&lang=en&limit=6&apiKey=${encodeURIComponent(geoapifyApiKey)}`;
       const r = await fetch(url, {
         headers: { Accept: 'application/json' },
         signal: AbortSignal.timeout(2500),
       }).catch(() => null);
-      if (!r || !r.ok) return [];
+      if (!r || !r.ok) {
+        if (r) handleGeoapifyHttpFailure(r.status, 'geocode');
+        return [];
+      }
       const body = (await parseUpstreamJsonSafely<{ features?: GeoapifyFeature[] }>(r)) || {};
       return scoreGeoapifyFeatures(body.features || []);
     };
@@ -4647,7 +4755,7 @@ export function createApiApp(): express.Express {
           if (qPrimary) wave1Tasks.push(fetchGoogleGeocodeHits(qPrimary));
           if (qSecondary && qSecondary !== qPrimary) wave1Tasks.push(fetchGoogleGeocodeHits(qSecondary));
         }
-        if (geoapifyApiKey) {
+        if (isGeoapifyReady()) {
           if (qPrimary) wave1Tasks.push(fetchGeoapifyHits(qPrimary));
           if (qSecondary) wave1Tasks.push(fetchGeoapifyHits(qSecondary));
           if (specificQueries[2]) wave1Tasks.push(fetchGeoapifyHits(specificQueries[2]));
@@ -4656,7 +4764,7 @@ export function createApiApp(): express.Express {
           wave1Tasks.push(
             fetchNominatimHits(
               qPrimary,
-              isGoogleMapsReady() || geoapifyApiKey ? 'nominatim-fallback' : 'nominatim'
+              isGoogleMapsReady() || isGeoapifyReady() ? 'nominatim-fallback' : 'nominatim'
             )
           );
         }
@@ -4678,11 +4786,11 @@ export function createApiApp(): express.Express {
         const wave2Tasks: Array<Promise<CandidateHit[]>> = [];
         for (const qBroad of broadQueries.slice(0, 2)) {
           if (isGoogleMapsReady()) wave2Tasks.push(fetchGoogleGeocodeHits(qBroad));
-          if (geoapifyApiKey) wave2Tasks.push(fetchGeoapifyHits(qBroad));
+          if (isGeoapifyReady()) wave2Tasks.push(fetchGeoapifyHits(qBroad));
           wave2Tasks.push(
             fetchNominatimHits(
               qBroad,
-              isGoogleMapsReady() || geoapifyApiKey ? 'nominatim-fallback' : 'nominatim'
+              isGoogleMapsReady() || isGeoapifyReady() ? 'nominatim-fallback' : 'nominatim'
             )
           );
         }
@@ -4814,12 +4922,13 @@ export function createApiApp(): express.Express {
           }
         }
 
-        if (geoapifyApiKey) {
+        if (isGeoapifyReady()) {
           const url = `https://api.geoapify.com/v1/geocode/reverse?lat=${lat}&lon=${lng}&lang=en&apiKey=${encodeURIComponent(geoapifyApiKey)}`;
           const r = await fetch(url, {
             headers: { Accept: 'application/json' },
             signal: AbortSignal.timeout(2200),
           }).catch(() => null);
+          if (r && !r.ok) handleGeoapifyHttpFailure(r.status, 'reverse');
           if (r?.ok) {
             const data = await parseUpstreamJsonSafely<{
               features?: Array<{
@@ -5058,8 +5167,8 @@ export function createApiApp(): express.Express {
 
     if (structured.isPinOnly || (structured.cleanedPlaceQuery || searchText).length < 2) {
       res.json({
-        configured: isGoogleMapsReady() || Boolean(geoapifyApiKey),
-        provider: isGoogleMapsReady() ? 'google-places' : 'geoapify',
+        configured: isGoogleMapsReady() || isGeoapifyReady() || true,
+        provider: isGoogleMapsReady() ? 'google-places' : isGeoapifyReady() ? 'geoapify' : 'nominatim',
         suggestions: [],
       });
       return;
@@ -5233,13 +5342,16 @@ export function createApiApp(): express.Express {
         };
 
         const fetchGeoapifyAutocomplete = async (q: string) => {
-          if (!geoapifyApiKey || q.length < 2) return [] as ServerAutocompleteSuggestion[];
+          if (!isGeoapifyReady() || q.length < 2) return [] as ServerAutocompleteSuggestion[];
           const url = `https://api.geoapify.com/v1/geocode/autocomplete?text=${encodeURIComponent(q)}&filter=countrycode:in&lang=en&limit=6&apiKey=${encodeURIComponent(geoapifyApiKey)}`;
           const r = await fetch(url, {
             headers: { Accept: 'application/json' },
             signal: AbortSignal.timeout(2200),
           }).catch(() => null);
-          if (!r || !r.ok) return [] as ServerAutocompleteSuggestion[];
+          if (!r || !r.ok) {
+            if (r) handleGeoapifyHttpFailure(r.status, 'autocomplete');
+            return [] as ServerAutocompleteSuggestion[];
+          }
           const data =
             (await parseUpstreamJsonSafely<{
               features?: Array<{
@@ -5406,7 +5518,7 @@ export function createApiApp(): express.Express {
           googleRes.length >= 2
             ? [[], []]
             : await Promise.all([
-                geoapifyApiKey ? fetchGeoapifyAutocomplete(primaryQuery) : Promise.resolve([]),
+                isGeoapifyReady() ? fetchGeoapifyAutocomplete(primaryQuery) : Promise.resolve([]),
                 fetchOsmAutocomplete(primaryQuery),
               ]);
 
@@ -5418,10 +5530,10 @@ export function createApiApp(): express.Express {
               ? 'geoapify'
               : osmRes.length > 0
                 ? 'nominatim'
-                : 'google-places';
+                : 'nominatim';
 
         const out = {
-          configured: isGoogleMapsReady() || Boolean(geoapifyApiKey) || suggestions.length > 0,
+          configured: isGoogleMapsReady() || isGeoapifyReady() || suggestions.length > 0,
           provider: providerUsed,
           suggestions: dedupeSuggestions(suggestions),
         };

@@ -121,6 +121,7 @@ export interface RunApiHealthChecksInput {
   googleMapsApiKey: string;
   googleMapsCircuitOpenUntil: number;
   geoapifyApiKey: string;
+  geoapifyCircuitOpenUntil?: number;
   geminiClient: GoogleGenAI | null;
   geminiInitError: string | null;
   stripeClient: Stripe | null;
@@ -272,11 +273,12 @@ export async function runLiveApiHealthChecks(input: RunApiHealthChecksInput): Pr
     }
   };
 
+  const GEMINI_HEALTH_MODEL = 'gemini-3.5-flash-lite';
   const probeGemini = async (): Promise<ApiHealthCheckItem> => {
     if (input.geminiInitError) {
       return {
         id: 'gemini-ai',
-        name: 'Gemini Vision AI (gemini-4-hydrogen)',
+        name: `Gemini Vision AI (${GEMINI_HEALTH_MODEL})`,
         category: 'AI & Media',
         status: 'error',
         configured: true,
@@ -290,7 +292,7 @@ export async function runLiveApiHealthChecks(input: RunApiHealthChecksInput): Pr
     if (!input.geminiClient) {
       return {
         id: 'gemini-ai',
-        name: 'Gemini Vision AI (gemini-4-hydrogen)',
+        name: `Gemini Vision AI (${GEMINI_HEALTH_MODEL})`,
         category: 'AI & Media',
         status: 'not_configured',
         configured: false,
@@ -305,14 +307,14 @@ export async function runLiveApiHealthChecks(input: RunApiHealthChecksInput): Pr
     const t0 = Date.now();
     try {
       await withProbeTimeout(
-        input.geminiClient.models.get({ model: 'gemini-4-hydrogen' }),
+        input.geminiClient.models.get({ model: GEMINI_HEALTH_MODEL }),
         6000,
         'Gemini models.get'
       );
       const latencyMs = Date.now() - t0;
       return {
         id: 'gemini-ai',
-        name: 'Gemini Vision AI (gemini-4-hydrogen)',
+        name: `Gemini Vision AI (${GEMINI_HEALTH_MODEL})`,
         category: 'AI & Media',
         status: 'healthy',
         configured: true,
@@ -320,7 +322,7 @@ export async function runLiveApiHealthChecks(input: RunApiHealthChecksInput): Pr
         httpStatus: 200,
         errorDetails: null,
         lastSuccessfulCheck: recordOutcome('gemini-ai', 'healthy', checkedAt),
-        requiredAction: 'None — Gemini API key & model gemini-4-hydrogen are reachable.',
+        requiredAction: `None — Gemini API key & model ${GEMINI_HEALTH_MODEL} are reachable.`,
       };
     } catch (err) {
       const latencyMs = Date.now() - t0;
@@ -334,7 +336,7 @@ export async function runLiveApiHealthChecks(input: RunApiHealthChecksInput): Pr
           : 'degraded';
       return {
         id: 'gemini-ai',
-        name: 'Gemini Vision AI (gemini-4-hydrogen)',
+        name: `Gemini Vision AI (${GEMINI_HEALTH_MODEL})`,
         category: 'AI & Media',
         status,
         configured: true,
@@ -348,7 +350,7 @@ export async function runLiveApiHealthChecks(input: RunApiHealthChecksInput): Pr
             : rawStatus === 429
               ? 'Gemini quota limit hit — wait or attach a billing-enabled API key.'
               : rawStatus === 404
-                ? 'Verify model name gemini-4-hydrogen is enabled for this API key.'
+                ? `Verify model name ${GEMINI_HEALTH_MODEL} is enabled for this API key.`
                 : 'Retry probe; check outbound HTTPS access to generativelanguage.googleapis.com.',
       };
     }
@@ -445,12 +447,13 @@ export async function runLiveApiHealthChecks(input: RunApiHealthChecksInput): Pr
         configured: false,
         latencyMs: null,
         httpStatus: null,
-        errorDetails: 'GEOAPIFY_API_KEY is not set; using OSM Nominatim / OSRM fallbacks.',
+        errorDetails: 'GEOAPIFY_API_KEY is not set; using OSM Nominatim / OSRM / OSM tile fallbacks.',
         lastSuccessfulCheck: recordOutcome('geoapify', 'not_configured', checkedAt),
         requiredAction:
-          'Optional: set GEOAPIFY_API_KEY in server environment variables (required on Vercel for Geoapify tiles/routing).',
+          'Optional: set a valid GEOAPIFY_API_KEY in server environment variables. OSM fallbacks are active.',
       };
     }
+    const circuitOpen = Date.now() < (input.geoapifyCircuitOpenUntil || 0);
     const t0 = Date.now();
     try {
       const r = await fetch(
@@ -459,34 +462,43 @@ export async function runLiveApiHealthChecks(input: RunApiHealthChecksInput): Pr
       );
       const latencyMs = Date.now() - t0;
       if (r.ok) {
+        const status: ApiHealthStatus = circuitOpen ? 'degraded' : 'healthy';
         return {
           id: 'geoapify',
           name: 'Geoapify Maps, Tiles & Geocoding API',
           category: 'Maps & Routing',
-          status: 'healthy',
+          status,
           configured: true,
           latencyMs,
           httpStatus: r.status,
-          errorDetails: null,
-          lastSuccessfulCheck: recordOutcome('geoapify', 'healthy', checkedAt),
-          requiredAction: 'None — Geoapify API is healthy.',
+          errorDetails: circuitOpen
+            ? 'Circuit breaker active from a prior 401/403/429; live probe just succeeded.'
+            : null,
+          lastSuccessfulCheck: recordOutcome('geoapify', status, checkedAt),
+          requiredAction: circuitOpen
+            ? 'Circuit breaker resets automatically within 5 minutes.'
+            : 'None — Geoapify API is healthy.',
         };
       }
+      const isAuthOrQuota = r.status === 401 || r.status === 403 || r.status === 429;
+      const status: ApiHealthStatus = isAuthOrQuota ? 'degraded' : 'error';
       return {
         id: 'geoapify',
         name: 'Geoapify Maps, Tiles & Geocoding API',
         category: 'Maps & Routing',
-        status: 'error',
+        status,
         configured: true,
         latencyMs,
         httpStatus: r.status,
-        errorDetails: `Geoapify returned HTTP ${r.status}`,
-        lastSuccessfulCheck: recordOutcome('geoapify', 'error', checkedAt),
+        errorDetails: isAuthOrQuota
+          ? `Geoapify returned HTTP ${r.status}; automatic OSM Nominatim / OSRM / raster tile fallback is active.`
+          : `Geoapify returned HTTP ${r.status}`,
+        lastSuccessfulCheck: recordOutcome('geoapify', status, checkedAt),
         requiredAction:
           r.status === 401 || r.status === 403
-            ? 'Verify GEOAPIFY_API_KEY is active and valid in Geoapify dashboard.'
+            ? 'Update or remove invalid GEOAPIFY_API_KEY in server env vars (check allowed domains/restrictions in Geoapify dashboard). OSM fallback remains active.'
             : r.status === 429
-              ? 'Geoapify daily credit limit reached — check plan quota.'
+              ? 'Geoapify daily credit limit reached — OSM fallback remains active until reset.'
               : 'Retry shortly or inspect Geoapify service status.',
       };
     } catch (err) {
@@ -494,13 +506,13 @@ export async function runLiveApiHealthChecks(input: RunApiHealthChecksInput): Pr
         id: 'geoapify',
         name: 'Geoapify Maps, Tiles & Geocoding API',
         category: 'Maps & Routing',
-        status: 'error',
+        status: 'degraded',
         configured: true,
         latencyMs: Date.now() - t0,
         httpStatus: null,
-        errorDetails: sanitizeErrorText(err),
-        lastSuccessfulCheck: recordOutcome('geoapify', 'error', checkedAt),
-        requiredAction: 'Check outbound network access to api.geoapify.com.',
+        errorDetails: `${sanitizeErrorText(err)} (OSM fallback active)`,
+        lastSuccessfulCheck: recordOutcome('geoapify', 'degraded', checkedAt),
+        requiredAction: 'Check outbound network access to api.geoapify.com; OSM fallback stays active.',
       };
     }
   };
@@ -576,55 +588,91 @@ export async function runLiveApiHealthChecks(input: RunApiHealthChecksInput): Pr
     headers?: Record<string, string>;
     requiredActionOnFail: string;
     degradeOn429?: boolean;
+    maxRetries?: number;
+    validateJson?: (data: unknown) => boolean;
   }): Promise<ApiHealthCheckItem> => {
+    const maxRetries = Math.min(Math.max(opts.maxRetries ?? 1, 0), 1);
     const t0 = Date.now();
-    try {
-      const r = await fetch(opts.url, {
-        headers: opts.headers,
-        signal: AbortSignal.timeout(5000),
-      });
-      const latencyMs = Date.now() - t0;
-      if (r.ok) {
+    let lastHttpStatus: number | null = null;
+    let lastErr = '';
+
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      try {
+        const r = await fetch(opts.url, {
+          headers: opts.headers,
+          signal: AbortSignal.timeout(5000),
+        });
+        lastHttpStatus = r.status;
+        const latencyMs = Date.now() - t0;
+
+        if (r.ok) {
+          if (opts.validateJson) {
+            const parsed = await r.json().catch(() => null);
+            if (!opts.validateJson(parsed)) {
+              return {
+                id: opts.id,
+                name: opts.name,
+                category: opts.category,
+                status: 'degraded',
+                configured: true,
+                latencyMs,
+                httpStatus: r.status,
+                errorDetails: 'Endpoint responded HTTP 200 but payload failed health validation.',
+                lastSuccessfulCheck: recordOutcome(opts.id, 'degraded', checkedAt),
+                requiredAction: opts.requiredActionOnFail,
+              };
+            }
+          }
+          return {
+            id: opts.id,
+            name: opts.name,
+            category: opts.category,
+            status: 'healthy',
+            configured: true,
+            latencyMs,
+            httpStatus: r.status,
+            errorDetails: null,
+            lastSuccessfulCheck: recordOutcome(opts.id, 'healthy', checkedAt),
+            requiredAction: 'None — public endpoint is reachable.',
+          };
+        }
+
+        // Only retry transient 5xx once; never retry 4xx / 429.
+        if (r.status >= 500 && r.status <= 599 && attempt < maxRetries) {
+          lastErr = `HTTP ${r.status}`;
+          continue;
+        }
+        const status: ApiHealthStatus = opts.degradeOn429 && r.status === 429 ? 'degraded' : 'error';
         return {
           id: opts.id,
           name: opts.name,
           category: opts.category,
-          status: 'healthy',
+          status,
           configured: true,
           latencyMs,
           httpStatus: r.status,
-          errorDetails: null,
-          lastSuccessfulCheck: recordOutcome(opts.id, 'healthy', checkedAt),
-          requiredAction: 'None — public endpoint is reachable.',
+          errorDetails: `HTTP ${r.status}${r.status === 429 ? ' (Rate limit exceeded)' : ''}`,
+          lastSuccessfulCheck: recordOutcome(opts.id, status, checkedAt),
+          requiredAction: opts.requiredActionOnFail,
         };
+      } catch (err) {
+        lastErr = sanitizeErrorText(err);
+        if (attempt < maxRetries) continue;
       }
-      const status: ApiHealthStatus = opts.degradeOn429 && r.status === 429 ? 'degraded' : 'error';
-      return {
-        id: opts.id,
-        name: opts.name,
-        category: opts.category,
-        status,
-        configured: true,
-        latencyMs,
-        httpStatus: r.status,
-        errorDetails: `HTTP ${r.status}${r.status === 429 ? ' (Rate limit exceeded)' : ''}`,
-        lastSuccessfulCheck: recordOutcome(opts.id, status, checkedAt),
-        requiredAction: opts.requiredActionOnFail,
-      };
-    } catch (err) {
-      return {
-        id: opts.id,
-        name: opts.name,
-        category: opts.category,
-        status: 'error',
-        configured: true,
-        latencyMs: Date.now() - t0,
-        httpStatus: null,
-        errorDetails: sanitizeErrorText(err),
-        lastSuccessfulCheck: recordOutcome(opts.id, 'error', checkedAt),
-        requiredAction: opts.requiredActionOnFail,
-      };
     }
+
+    return {
+      id: opts.id,
+      name: opts.name,
+      category: opts.category,
+      status: 'error',
+      configured: true,
+      latencyMs: Date.now() - t0,
+      httpStatus: lastHttpStatus,
+      errorDetails: lastErr || 'Request failed.',
+      lastSuccessfulCheck: recordOutcome(opts.id, 'error', checkedAt),
+      requiredAction: opts.requiredActionOnFail,
+    };
   };
 
   const probeBgRemoval = async (): Promise<ApiHealthCheckItem> => {
@@ -719,8 +767,13 @@ export async function runLiveApiHealthChecks(input: RunApiHealthChecksInput): Pr
       id: 'open-food-facts',
       name: 'Open Food Facts Barcode Catalog',
       category: 'Public Catalog',
-      url: 'https://world.openfoodfacts.org/api/v2/product/8901058000290.json?fields=product_name',
-      headers: { 'User-Agent': 'OPM-MART-Catalog/1.0 (+https://opmmart.local)' },
+      url: 'https://world.openfoodfacts.org/api/v2/product/8901058000290.json?fields=product_name,status',
+      headers: { 'User-Agent': 'OPM-MART-Catalog/1.0 (+https://opg-mart.vercel.app)' },
+      validateJson: (data) =>
+        typeof data === 'object' &&
+        data !== null &&
+        Number((data as { status?: number }).status) === 1 &&
+        Boolean((data as { product?: unknown }).product),
       requiredActionOnFail: 'Open Food Facts unreachable; manual/AI photo product entry remains available.',
     }),
     probeUpcItemDb(),

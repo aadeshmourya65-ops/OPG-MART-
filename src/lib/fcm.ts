@@ -34,8 +34,28 @@ export function getFcmVapidKey(): string {
   return sanitizePublicVapidKey(viteEnv.VITE_FIREBASE_VAPID_KEY);
 }
 
+let cachedServerVapidKey: { value: string; expiresAt: number } | null = null;
+
 export async function resolveFcmVapidKey(): Promise<string> {
-  return getFcmVapidKey();
+  const buildKey = getFcmVapidKey();
+  if (buildKey) return buildKey;
+  if (cachedServerVapidKey && cachedServerVapidKey.expiresAt > Date.now()) {
+    return cachedServerVapidKey.value;
+  }
+  if (typeof window === 'undefined') return '';
+  try {
+    const { fetchApiJson } = await import('../utils/apiClient');
+    const { res, data } = await fetchApiJson<{ ok?: boolean; vapidKey?: string }>(
+      '/api/fcm/public-config',
+      { timeoutMs: 4500 }
+    );
+    const key = res.ok && data?.vapidKey ? sanitizePublicVapidKey(data.vapidKey) : '';
+    cachedServerVapidKey = { value: key, expiresAt: Date.now() + (key ? 10 * 60_000 : 30_000) };
+    return key;
+  } catch {
+    cachedServerVapidKey = { value: '', expiresAt: Date.now() + 20_000 };
+    return '';
+  }
 }
 
 export function detectDevicePushPlatform(): FcmPlatform {

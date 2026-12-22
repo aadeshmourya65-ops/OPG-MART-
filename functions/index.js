@@ -83,6 +83,13 @@ async function sendRolePush({ recipientUid, role, title, body, orderId, shopId, 
     android: {
       priority: 'high',
       ttl: 86400 * 1000,
+      notification: {
+        channelId: 'opm_mart_orders',
+        title: String(title || 'OPM MART Alert').slice(0, 120),
+        body: String(body || '').slice(0, 300),
+        sound: 'default',
+        tag,
+      },
     },
     webpush: {
       headers: {

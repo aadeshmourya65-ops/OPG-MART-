@@ -334,8 +334,12 @@ export const ApiHealthMonitor: React.FC<ApiHealthMonitorProps> = ({
         id: 'direct-openfoodfacts',
         name: 'Open Food Facts Barcode API (Direct HTTPS)',
         category: 'Public Catalog',
-        url: 'https://world.openfoodfacts.org/api/v2/product/8901058851281.json?fields=product_name',
-        validate: (d) => typeof d === 'object' && d !== null,
+        url: 'https://world.openfoodfacts.org/api/v2/product/8901058000290.json?fields=product_name,status',
+        validate: (d) =>
+          typeof d === 'object' &&
+          d !== null &&
+          Number((d as { status?: number }).status) === 1 &&
+          Boolean((d as { product?: unknown }).product),
         action: 'None — barcode lookup runs directly from the browser.',
       },
     ];

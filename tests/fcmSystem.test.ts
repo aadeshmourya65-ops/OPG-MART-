@@ -277,5 +277,42 @@ test('functions/index.js covers all 4 roles and frontend FCM code contains zero 
   assert.ok(!swCode.includes('PRIVATE KEY'));
 });
 
+test('error classifier catches app/invalid-credential, ADC, OAuth2, and cloudmessaging IAM errors', () => {
+  assert.equal(
+    isFcmPermissionOrCredentialError(
+      'app/invalid-credential: Could not load the default credentials. Failed to fetch a valid Google OAuth2 access token.'
+    ),
+    true
+  );
+  assert.equal(
+    isFcmPermissionOrCredentialError(
+      "Permission 'cloudmessaging.messages.create' denied on resource '//cloudresourcemanager.googleapis.com/projects/opg-marts'"
+    ),
+    true
+  );
+});
 
+test('backend, Cloud Functions, client service, and Admin panel use real FCM v1 APIs without fake success', () => {
+  const apiCode = fs.readFileSync(path.resolve(process.cwd(), 'server/apiApp.ts'), 'utf-8');
+  const fnCode = fs.readFileSync(path.resolve(process.cwd(), 'functions/index.js'), 'utf-8');
+  const clientServiceCode = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/services/fcmFirestoreService.ts'),
+    'utf-8'
+  );
+  const clientFcmCode = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/fcm.ts'), 'utf-8');
+  const adminPanelCode = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/AdminFcmDiagnosticsPanel.tsx'),
+    'utf-8'
+  );
 
+  assert.ok(apiCode.includes("channelId: 'opm_mart_orders'"), 'server API must set Android notification channel');
+  assert.ok(fnCode.includes("channelId: 'opm_mart_orders'"), 'Cloud Functions must set Android notification channel');
+  assert.ok(apiCode.includes('credentialStatus'), 'diagnostics must expose explicit credentialStatus');
+  assert.ok(clientFcmCode.includes('/api/fcm/public-config'), 'client VAPID resolver should fall back to public-config');
+  assert.ok(clientServiceCode.includes('/api/fcm/register-device'), 'client must sync tokens to backend registry');
+  assert.ok(clientServiceCode.includes('/api/fcm/unregister-device'), 'client must unregister tokens on logout');
+  assert.ok(clientServiceCode.includes('/api/notifications/send-push'), 'business events must call backend push endpoint');
+  assert.ok(clientServiceCode.includes('/api/admin/notifications/test-push'), 'admin test push must call real FCM endpoint');
+  assert.ok(!clientServiceCode.includes('`firestore:${notifId}`'), 'admin test push must not fake FCM messageId');
+  assert.ok(adminPanelCode.includes('/api/admin/fcm/diagnostics'), 'admin panel must run real backend FCM probe');
+});

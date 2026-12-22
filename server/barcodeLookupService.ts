@@ -215,31 +215,74 @@ export function getBarcodeProviderStatus(): {
   };
 }
 
+function parseRetryAfterMs(headerVal: string | null, fallbackMs: number): number {
+  if (!headerVal) return fallbackMs;
+  const trimmed = headerVal.trim();
+  const asSeconds = Number(trimmed);
+  if (Number.isFinite(asSeconds) && asSeconds > 0) {
+    return Math.min(Math.max(Math.round(asSeconds * 1000), 60_000), 60 * 60 * 1000);
+  }
+  const asDate = Date.parse(trimmed);
+  if (Number.isFinite(asDate) && asDate > Date.now()) {
+    return Math.min(Math.max(asDate - Date.now(), 60_000), 60 * 60 * 1000);
+  }
+  return fallbackMs;
+}
+
 async function fetchJsonWithTimeout(
   url: string,
   timeoutMs = 4500,
-  onStatus?: (status: number) => void
-): Promise<Record<string, unknown> | null> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, {
-      method: 'GET',
-      signal: controller.signal,
-      headers: {
-        Accept: 'application/json',
-        'User-Agent': 'OPM-MART-Catalog/1.0 (+https://opmmart.local)',
-      },
-    });
-    onStatus?.(res.status);
-    if (!res.ok) return null;
-    const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
-    return data;
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
+  options?: {
+    maxRetries?: number;
+    providerLabel?: string;
+    onStatus?: (status: number, retryAfterHeader: string | null) => void;
   }
+): Promise<Record<string, unknown> | null> {
+  const maxRetries = Math.min(Math.max(options?.maxRetries ?? 1, 0), 1);
+  const label = options?.providerLabel || 'barcode-api';
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, {
+        method: 'GET',
+        signal: controller.signal,
+        headers: {
+          Accept: 'application/json',
+          'User-Agent': 'OPM-MART-Catalog/1.0 (+https://opg-mart.vercel.app)',
+        },
+      });
+      options?.onStatus?.(res.status, res.headers.get('retry-after'));
+      if (res.ok) {
+        const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+        return data;
+      }
+      // Never retry client errors (400/401/403/404/429) — only transient 5xx once.
+      if (res.status >= 500 && res.status <= 599 && attempt < maxRetries) {
+        console.warn(`[barcode:${label}] HTTP ${res.status}; retrying once.`);
+        continue;
+      }
+      if (res.status !== 404) {
+        console.warn(`[barcode:${label}] HTTP ${res.status}`);
+      }
+      return null;
+    } catch (err) {
+      if (attempt < maxRetries) {
+        console.warn(
+          `[barcode:${label}] request error (${err instanceof Error ? err.name : 'error'}); retrying once.`
+        );
+        continue;
+      }
+      console.warn(
+        `[barcode:${label}] request failed: ${err instanceof Error ? err.message.slice(0, 120) : 'unknown'}`
+      );
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return null;
 }
 
 async function queryOpenFactsHost(
@@ -249,7 +292,10 @@ async function queryOpenFactsHost(
   shopHint?: string
 ): Promise<{ source: string; product: BarcodeLookupProduct } | null> {
   const url = `https://${host}/api/v2/product/${encodeURIComponent(barcode)}.json?fields=product_name,product_name_en,brands,categories,categories_tags,quantity,packaging,generic_name,ingredients_text,manufacturing_places,origins,countries,image_front_url,image_url,code`;
-  const json = await fetchJsonWithTimeout(url, 4500);
+  const json = await fetchJsonWithTimeout(url, 4500, {
+    maxRetries: 1,
+    providerLabel: sourceLabel,
+  });
   if (!json || Number(json.status) !== 1 || !json.product || typeof json.product !== 'object') {
     return null;
   }
@@ -340,10 +386,16 @@ async function queryUpcItemDbTrial(
   if (!/^\d{8,14}$/.test(barcode)) return null;
   if (Date.now() < upcItemDbCooldownUntil) return null;
   const url = `https://api.upcitemdb.com/prod/trial/lookup?upc=${encodeURIComponent(barcode)}`;
-  const json = await fetchJsonWithTimeout(url, 4000, (status) => {
-    if (status === 429) {
-      upcItemDbCooldownUntil = Date.now() + 10 * 60 * 1000;
-    }
+  const json = await fetchJsonWithTimeout(url, 4000, {
+    maxRetries: 0,
+    providerLabel: 'UPCitemdb',
+    onStatus: (status, retryAfterHeader) => {
+      if (status === 429) {
+        const cooldownMs = parseRetryAfterMs(retryAfterHeader, 10 * 60 * 1000);
+        upcItemDbCooldownUntil = Date.now() + cooldownMs;
+        console.warn(`[barcode:UPCitemdb] HTTP 429 rate-limited; cooldown set for ${Math.round(cooldownMs / 60000)}m.`);
+      }
+    },
   });
   const items = Array.isArray(json?.items) ? (json.items as Array<Record<string, unknown>>) : [];
   if (items.length === 0) return null;
@@ -405,14 +457,30 @@ export async function lookupProductByBarcode(params: {
     };
   }
 
-  const attempts = await Promise.allSettled([
-    queryOpenFactsHost('world.openfoodfacts.org', 'Open Food Facts', normalized.barcode, params.shopCategoryHint),
+  // Tier 1: Open Food Facts (primary catalog for Indian & global barcodes)
+  const offMatch = await queryOpenFactsHost(
+    'world.openfoodfacts.org',
+    'Open Food Facts',
+    normalized.barcode,
+    params.shopCategoryHint
+  );
+  if (offMatch) {
+    return {
+      found: true,
+      barcode: normalized.barcode,
+      format: normalized.format,
+      source: offMatch.source,
+      message: `Product found in ${offMatch.source} for ${normalized.format} (${normalized.barcode}).`,
+      product: offMatch.product,
+    };
+  }
+
+  // Tier 2: Companion Open Facts databases (only if Open Food Facts missed)
+  const companionAttempts = await Promise.allSettled([
     queryOpenFactsHost('world.openbeautyfacts.org', 'Open Beauty Facts', normalized.barcode, params.shopCategoryHint),
     queryOpenFactsHost('world.openproductsfacts.org', 'Open Products Facts', normalized.barcode, params.shopCategoryHint),
-    queryUpcItemDbTrial(normalized.barcode, params.shopCategoryHint),
   ]);
-
-  for (const res of attempts) {
+  for (const res of companionAttempts) {
     if (res.status === 'fulfilled' && res.value) {
       return {
         found: true,
@@ -423,6 +491,19 @@ export async function lookupProductByBarcode(params: {
         product: res.value.product,
       };
     }
+  }
+
+  // Tier 3: Optional rate-limited UPCitemdb trial fallback (never burns quota on Open Facts hits)
+  const upcMatch = await queryUpcItemDbTrial(normalized.barcode, params.shopCategoryHint);
+  if (upcMatch) {
+    return {
+      found: true,
+      barcode: normalized.barcode,
+      format: normalized.format,
+      source: upcMatch.source,
+      message: `Product found in ${upcMatch.source} for ${normalized.format} (${normalized.barcode}).`,
+      product: upcMatch.product,
+    };
   }
 
   return {

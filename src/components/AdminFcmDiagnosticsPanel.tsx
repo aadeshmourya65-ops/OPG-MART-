@@ -14,9 +14,9 @@ import {
 } from 'lucide-react';
 import { collection, getDocs, limit, query } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
-import { db } from '../lib/firebase';
+import { db, getAuthHeader } from '../lib/firebase';
+import { fetchApiJson } from '../utils/apiClient';
 import type { FcmTokenSyncResult } from '../lib/fcm';
-import { getFcmVapidKey } from '../lib/fcm';
 import {
   deleteFcmTokenRecord,
   sendAdminTestPushNotification,
@@ -33,6 +33,9 @@ import type {
 
 interface ServerFcmDiagnosticsPayload {
   projectId: string;
+  runtime?: 'vercel' | 'cloud-run' | 'node';
+  hasExplicitAdcEnv?: boolean;
+  credentialStatus?: 'ready' | 'missing_adc' | 'iam_denied' | 'error';
   vapidKeyConfigured: boolean;
   adminSdkInitialized: boolean;
   fcmApiAuthorized: boolean;
@@ -81,22 +84,37 @@ export const AdminFcmDiagnosticsPanel: React.FC<AdminFcmDiagnosticsPanelProps> =
     setDiagLoading(true);
     setDiagError(null);
     try {
-      const snap = await getDocs(query(collection(db, 'fcmTokens'), limit(250)));
-      const vapidOk = Boolean(getFcmVapidKey());
+      const [authHeaders, fsSnap] = await Promise.all([
+        getAuthHeader().catch(() => ({} as Record<string, string>)),
+        getDocs(query(collection(db, 'fcmTokens'), limit(250))).catch(() => null),
+      ]);
+      const { res, data } = await fetchApiJson<ServerFcmDiagnosticsPayload & { error?: string }>(
+        '/api/admin/fcm/diagnostics',
+        {
+          headers: authHeaders,
+          timeoutMs: 12000,
+        }
+      );
+      if (!res.ok) {
+        throw new Error(data?.error || `Backend FCM diagnostic probe returned HTTP ${res.status}`);
+      }
       setServerDiag({
-        projectId: firebaseConfig.projectId,
-        vapidKeyConfigured: vapidOk,
-        adminSdkInitialized: false,
-        fcmApiAuthorized: vapidOk,
-        fcmProbeStatus: vapidOk ? 'authorized' : 'error',
-        fcmProbeMessage: vapidOk
-          ? `Firestore Web SDK connected (${snap.size} token record(s) in fcmTokens). Background device push runs via Firebase Cloud Functions.`
-          : 'VITE_FIREBASE_VAPID_KEY is not set in frontend environment variables.',
-        serverCachedTokens: snap.size,
-        checkedAt: new Date().toISOString(),
+        projectId: data.projectId || firebaseConfig.projectId,
+        runtime: data.runtime,
+        hasExplicitAdcEnv: data.hasExplicitAdcEnv,
+        credentialStatus: data.credentialStatus,
+        vapidKeyConfigured: Boolean(data.vapidKeyConfigured),
+        adminSdkInitialized: Boolean(data.adminSdkInitialized),
+        fcmApiAuthorized: Boolean(data.fcmApiAuthorized),
+        fcmProbeStatus: data.fcmProbeStatus || 'error',
+        fcmProbeMessage:
+          data.fcmProbeMessage ||
+          `Firestore tokens: ${fsSnap?.size ?? 0} · Runtime: ${data.runtime || 'server'}`,
+        serverCachedTokens: Number(data.serverCachedTokens ?? 0),
+        checkedAt: data.checkedAt || new Date().toISOString(),
       });
     } catch (err) {
-      setDiagError(err instanceof Error ? err.message : 'Unable to query Firestore fcmTokens.');
+      setDiagError(err instanceof Error ? err.message : 'Unable to probe backend FCM v1 API.');
     } finally {
       setDiagLoading(false);
     }
@@ -240,7 +258,7 @@ export const AdminFcmDiagnosticsPanel: React.FC<AdminFcmDiagnosticsPanelProps> =
             className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${diagLoading ? 'animate-spin' : ''}`} />
-            <span>{isHi ? 'Firestore जाँचें' : 'Refresh Firestore Check'}</span>
+            <span>{isHi ? 'FCM v1 सर्वर जाँचें' : 'Run Live FCM v1 Check'}</span>
           </button>
         </div>
       </div>
@@ -310,11 +328,11 @@ export const AdminFcmDiagnosticsPanel: React.FC<AdminFcmDiagnosticsPanelProps> =
         />
         <StatusPill
           ok={Boolean(serverDiag?.fcmApiAuthorized)}
-          label={isHi ? '6. Firestore fcmTokens व VAPID' : '6. Firestore fcmTokens & VAPID'}
+          label={isHi ? '6. बैकएंड FCM v1 API व IAM' : '6. Backend FCM v1 API & IAM'}
           detail={
             serverDiag
-              ? serverDiag.fcmProbeMessage
-              : 'Checking Firestore fcmTokens...'
+              ? `${serverDiag.runtime ? `[${serverDiag.runtime}] ` : ''}${serverDiag.fcmProbeMessage} · Synced: ${serverDiag.serverCachedTokens}`
+              : 'Probing backend FCM v1 credentials...'
           }
         />
       </div>
@@ -339,10 +357,13 @@ export const AdminFcmDiagnosticsPanel: React.FC<AdminFcmDiagnosticsPanelProps> =
           )}
           {serverDiag && !serverDiag.fcmApiAuthorized && (
             <p>
-              <strong>• Backend IAM / Project Ownership:</strong> सर्वर FCM API ने अनुमति अस्वीकार की है (
-              <code>{serverDiag.fcmProbeMessage}</code>)। अपने Firebase प्रोजेक्ट (
-              <code>{serverDiag.projectId}</code>) में Google Cloud IAM के अंतर्गत{' '}
-              <strong>Firebase Cloud Messaging API Admin</strong> (<code>roles/firebasecloudmessaging.admin</code>) भूमिका जोड़ें। (यदि यह Starter Tier प्रोजेक्ट है, तो पहले Google Cloud Console से प्रोजेक्ट अपग्रेड करें।)
+              <strong>
+                • Backend {serverDiag.credentialStatus === 'missing_adc' ? 'ADC / Credentials Missing' : 'IAM Permission Denied'}:
+              </strong>{' '}
+              <code>{serverDiag.fcmProbeMessage}</code>.{' '}
+              {serverDiag.credentialStatus === 'missing_adc'
+                ? 'This host has no Google Cloud Application Default Credentials attached. Deploy on Cloud Run / Firebase Cloud Functions with an attached runtime service account, or configure authorized runtime credentials.'
+                : `Grant Firebase Cloud Messaging API Admin (roles/firebasecloudmessaging.admin) to the attached runtime service account on project ${serverDiag.projectId}.`}
             </p>
           )}
         </div>
@@ -514,11 +535,11 @@ export const AdminFcmDiagnosticsPanel: React.FC<AdminFcmDiagnosticsPanelProps> =
             <span>
               {sending
                 ? isHi
-                  ? 'Firestore में सूचना भेजी जा रही है...'
-                  : 'Writing notification to Firestore...'
+                  ? 'असली FCM v1 पुश भेजा जा रहा है...'
+                  : 'Sending real FCM v1 push...'
                 : isHi
-                  ? 'Send Test Notification (Firestore)'
-                  : 'Send Test Notification'}
+                  ? 'Send Real FCM Test Push'
+                  : 'Send Real FCM Test Push'}
             </span>
           </button>
         </div>

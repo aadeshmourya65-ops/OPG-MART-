@@ -17,10 +17,12 @@ import {
   db,
   executeFirestoreWithRetry,
   formatFirestorePermissionError,
+  getAuthHeader,
   handleFirestoreError,
   OperationType,
   subscribeResilientSnapshot,
 } from '../lib/firebase';
+import { fetchApiJson } from '../utils/apiClient';
 import type {
   FcmPlatform,
   FcmPushDeliveryResult,
@@ -125,10 +127,29 @@ export async function upsertFcmTokenRecord(params: {
   };
 }
 
-export async function syncDeviceTokenToServerRegistry(_record: FcmTokenRecord): Promise<void> {
-  // Authoritative FCM token record is stored directly in Firestore `fcmTokens`
-  // via upsertFcmTokenRecord (setDoc/updateDoc). No backend /api call required.
-  return;
+export async function syncDeviceTokenToServerRegistry(record: FcmTokenRecord): Promise<void> {
+  if (!auth.currentUser || !record?.token) return;
+  try {
+    const authHeaders = await getAuthHeader();
+    if (!authHeaders.Authorization) return;
+    await fetchApiJson('/api/fcm/register-device', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...authHeaders,
+      },
+      timeoutMs: 8000,
+      body: JSON.stringify({
+        id: cleanId(record.id),
+        role: record.role,
+        token: cleanString(record.token, 512),
+        platform: record.platform,
+        userName: cleanString(record.userName || '', 100),
+      }),
+    });
+  } catch (err) {
+    console.warn('[OPM FCM] Server device registry sync warning:', err);
+  }
 }
 
 export async function getMyFcmTokens(uid: string): Promise<FcmTokenRecord[]> {
@@ -199,6 +220,27 @@ export async function deactivateOrDeleteFcmTokenOnSignOut(params: {
 }): Promise<void> {
   const safeUid = cleanId(params.uid);
   const docId = buildFcmTokenDocId(safeUid, params.deviceId);
+  try {
+    if (auth.currentUser) {
+      const authHeaders = await getAuthHeader();
+      if (authHeaders.Authorization) {
+        await fetchApiJson('/api/fcm/unregister-device', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...authHeaders,
+          },
+          timeoutMs: 4000,
+          body: JSON.stringify({
+            id: docId,
+            token: params.token || undefined,
+          }),
+        }).catch(() => undefined);
+      }
+    }
+  } catch {
+    // Non-blocking unregister during sign-out
+  }
   await deleteDoc(doc(db, 'fcmTokens', docId)).catch(() => undefined);
 }
 
@@ -250,12 +292,36 @@ export async function dispatchOrderPushNotification(params: {
   targetUrl?: string;
   type: 'new_order' | 'status_update' | 'payment' | 'kyc' | 'complaint' | 'registration' | 'subscription' | 'test_push';
 }): Promise<FcmPushDeliveryResult | null> {
-  // Real-time in-app alerts are written directly to Firestore `notifications`
-  // by firestoreService/distributorFirestoreService/adminFirestoreService, and
-  // background FCM pushes are dispatched by Firestore-triggered Cloud Functions
-  // (`functions/index.js`). No backend /api/notifications/send-push call needed.
-  void params;
-  return null;
+  if (!auth.currentUser || !params.recipientUid) return null;
+  try {
+    const authHeaders = await getAuthHeader();
+    if (!authHeaders.Authorization) return null;
+    const { res, data } = await fetchApiJson<FcmPushDeliveryResult>('/api/notifications/send-push', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...authHeaders,
+      },
+      timeoutMs: 10000,
+      body: JSON.stringify({
+        recipientUid: cleanId(params.recipientUid),
+        recipientRole: params.recipientRole,
+        title: cleanString(params.title, 120),
+        body: cleanString(params.body, 300),
+        orderId: params.orderId ? cleanId(params.orderId) : undefined,
+        shopId: params.shopId ? cleanId(params.shopId) : undefined,
+        targetUrl: params.targetUrl ? cleanString(params.targetUrl, 240) : undefined,
+        type: params.type,
+      }),
+    });
+    if (!res.ok) {
+      return null;
+    }
+    return data ?? null;
+  } catch (err) {
+    console.warn('[OPM FCM] Push dispatch warning:', err);
+    return null;
+  }
 }
 
 export async function sendAdminTestPushNotification(params: {
@@ -278,10 +344,11 @@ export async function sendAdminTestPushNotification(params: {
   }
 
   const nowIso = new Date().toISOString();
-  const seenUids = new Set<string>();
+  const seenTokens = new Set<string>();
   const targets = params.tokens.filter((t) => {
-    if (!t.uid || seenUids.has(t.uid)) return false;
-    seenUids.add(t.uid);
+    const cleanTok = String(t.token || '').trim();
+    if (!t.uid || !cleanTok || seenTokens.has(cleanTok)) return false;
+    seenTokens.add(cleanTok);
     return true;
   });
 
@@ -296,61 +363,95 @@ export async function sendAdminTestPushNotification(params: {
     };
   }
 
-  const results: FcmPushDeliveryResult['results'] = [];
-  let successCount = 0;
-  let failureCount = 0;
+  const authHeaders = await getAuthHeader();
+  if (!authHeaders.Authorization) {
+    throw new Error('Admin Firebase ID token unavailable. Please sign in again.');
+  }
 
-  await Promise.all(
-    targets.slice(0, 50).map(async (target) => {
-      const notifId = cleanId(`notif_test_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
-      const docPath = `notifications/${notifId}`;
-      try {
-        await setDoc(doc(db, 'notifications', notifId), {
-          id: notifId,
-          recipientUid: cleanId(target.uid),
-          senderUid: cleanId(auth.currentUser!.uid),
-          orderId: cleanId(params.orderId || `TEST-${Date.now()}`),
-          shopId: 'platform',
-          title: cleanString(params.title, 118),
-          body: cleanString(params.body, 295),
-          type: 'test_push',
-          read: false,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        successCount += 1;
-        results.push({
-          uid: target.uid,
-          role: target.role,
-          userName: target.userName,
-          platform: target.platform,
-          tokenPreview: target.token.slice(0, 10) + '…',
-          success: true,
-          messageId: `firestore:${notifId}`,
-        });
-      } catch (err) {
-        failureCount += 1;
-        const msg = err instanceof Error ? err.message : String(err);
-        console.error('Firestore Error: ', JSON.stringify({ error: msg, operationType: OperationType.CREATE, path: docPath }));
-        results.push({
-          uid: target.uid,
-          role: target.role,
-          userName: target.userName,
-          platform: target.platform,
-          tokenPreview: target.token.slice(0, 10) + '…',
-          success: false,
-          errorCode: 'firestore/write-failed',
-          errorMessage: msg,
-        });
-      }
-    })
+  const safeOrderId = params.orderId ? cleanId(params.orderId) : `TEST_${Date.now()}`;
+  const { data } = await fetchApiJson<FcmPushDeliveryResult & { error?: string }>(
+    '/api/admin/notifications/test-push',
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...authHeaders,
+      },
+      timeoutMs: 15000,
+      body: JSON.stringify({
+        targetRole: params.targetRole,
+        tokens: targets.slice(0, 100).map((t) => ({
+          id: t.id ? cleanId(t.id) : undefined,
+          uid: cleanId(t.uid),
+          role: t.role,
+          userName: t.userName ? cleanString(t.userName, 100) : undefined,
+          platform: t.platform,
+          token: cleanString(t.token, 512),
+        })),
+        title: cleanString(params.title, 120),
+        body: cleanString(params.body, 300),
+        orderId: safeOrderId,
+      }),
+    }
   );
 
-  return {
-    attempted: results.length,
-    successCount,
-    failureCount,
-    results,
-    checkedAt: nowIso,
+  const deliveryResult: FcmPushDeliveryResult = {
+    attempted: Number(data?.attempted ?? 0),
+    successCount: Number(data?.successCount ?? 0),
+    failureCount: Number(data?.failureCount ?? 0),
+    iamOrCredentialError: data?.iamOrCredentialError || data?.error || undefined,
+    results: Array.isArray(data?.results) ? data.results : [],
+    checkedAt: data?.checkedAt || nowIso,
   };
+
+  // Safely clean up invalid/expired tokens from Firestore when FCM explicitly reports them unregistered
+  const invalidTokenKeys = new Set(
+    deliveryResult.results
+      .filter((r) => Boolean(r?.shouldRemoveToken))
+      .map((r) => `${r.uid}:${r.role}:${r.tokenPreview}`)
+  );
+  const cleanupTargets = targets.filter((t) => {
+    if (!t.id) return false;
+    const masked = t.token.length <= 16 ? '***' : `${t.token.slice(0, 8)}…${t.token.slice(-8)}`;
+    return invalidTokenKeys.has(`${cleanId(t.uid)}:${t.role}:${masked}`);
+  });
+  if (cleanupTargets.length > 0) {
+    await Promise.all(
+      cleanupTargets.map((t) =>
+        t.id ? deleteDoc(doc(db, 'fcmTokens', cleanId(t.id))).catch(() => undefined) : Promise.resolve()
+      )
+    );
+  }
+
+  // Only log in-app bell feed entries for recipients whose real FCM push succeeded
+  if (params.createInAppNotifications !== false && deliveryResult.successCount > 0) {
+    const succeededUids = new Set<string>();
+    for (const r of deliveryResult.results) {
+      if (r.success && r.uid) succeededUids.add(cleanId(r.uid));
+    }
+    await Promise.all(
+      Array.from(succeededUids).map(async (recipientUid) => {
+        const notifId = cleanId(`notif_test_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
+        try {
+          await setDoc(doc(db, 'notifications', notifId), {
+            id: notifId,
+            recipientUid,
+            senderUid: cleanId(auth.currentUser!.uid),
+            orderId: safeOrderId,
+            shopId: 'platform',
+            title: cleanString(params.title, 118),
+            body: cleanString(params.body, 295),
+            type: 'test_push',
+            read: false,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } catch (err) {
+          console.warn('[OPM FCM] In-app test notification log warning:', err);
+        }
+      })
+    );
+  }
+
+  return deliveryResult;
 }
