@@ -31,6 +31,9 @@ import marketplaceHeroAvif from '../assets/images/marketplace_hero_banner.avif';
 import marketplaceHeroWebp from '../assets/images/marketplace_hero_banner.webp';
 import marketplaceHeroJpg from '../assets/images/marketplace_hero_banner_opt.jpg';
 
+const WELCOME_LOGIN_VIDEO_SRC = '/assets/aistudio/opm_welcome_intro_hd.mp4';
+const WELCOME_LOGIN_VIDEO_FALLBACK_SRC = '/assets/aistudio/VID-20261222-WA0004_ee360e1d.mp4';
+
 function toE164IndianPhone(raw: string): string | null {
   const trimmed = raw.trim();
   if (trimmed.startsWith('+')) {
@@ -712,6 +715,13 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState('');
 
+  const welcomeVideoRef = useRef<HTMLVideoElement | null>(null);
+  const [videoSrc, setVideoSrc] = useState(WELCOME_LOGIN_VIDEO_SRC);
+  const [videoDismissed, setVideoDismissed] = useState(false);
+  const [videoFadingOut, setVideoFadingOut] = useState(false);
+  const [videoIsLightBg, setVideoIsLightBg] = useState(false);
+  const hasPlayedWelcomeVideoRef = useRef(false);
+
   const openPortal = (nextPortal: 'select' | 'customer' | 'retailer' | 'distributor' | 'admin') => {
     setAuthError('');
     setActivePortal(nextPortal);
@@ -719,6 +729,51 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
       window.scrollTo({ top: 0, behavior: 'auto' });
     }
   };
+
+  const dismissWelcomeVideo = () => {
+    if (videoDismissed || videoFadingOut) return;
+    hasPlayedWelcomeVideoRef.current = true;
+    setVideoFadingOut(true);
+    window.setTimeout(() => {
+      setVideoDismissed(true);
+    }, 320);
+  };
+
+  useEffect(() => {
+    if (activePortal !== 'select' || videoDismissed || hasPlayedWelcomeVideoRef.current) return;
+    if (isHi || connectionIssue || hasPendingSharedLink) {
+      setVideoDismissed(true);
+      return;
+    }
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (prefersReducedMotion) {
+      setVideoDismissed(true);
+      return;
+    }
+
+    const vid = welcomeVideoRef.current;
+    if (!vid) return;
+    vid.muted = true;
+    const playPromise = vid.play();
+    if (playPromise && typeof playPromise.catch === 'function') {
+      playPromise.catch(() => {
+        setVideoDismissed(true);
+      });
+    }
+
+    const capTimer = window.setTimeout(() => {
+      hasPlayedWelcomeVideoRef.current = true;
+      setVideoFadingOut(true);
+      window.setTimeout(() => setVideoDismissed(true), 320);
+    }, 7000);
+
+    return () => {
+      window.clearTimeout(capTimer);
+    };
+  }, [activePortal, videoDismissed, isHi, connectionIssue, hasPendingSharedLink, videoSrc]);
 
   const runRoleAuth = async (targetRole: 'customer' | 'retailer' | 'distributor' | 'admin', verifiedPhone?: string) => {
     setAuthError('');
@@ -1216,9 +1271,76 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
     );
   }
 
-  // Main Login Selection Page
+  // Main Login Selection Page — HD Video Intro cross-fades cleanly into crisp Retina HTML/SVG/AVIF Login Screen
+  const showHdVideoOverlay =
+    !videoDismissed &&
+    !hasPlayedWelcomeVideoRef.current &&
+    !isHi &&
+    !connectionIssue &&
+    !hasPendingSharedLink;
+
   return (
     <div className="min-h-[100dvh] bg-white flex flex-col justify-between relative pt-4 sm:pt-6">
+      {(showHdVideoOverlay || videoFadingOut) && !videoDismissed && (
+        <div
+          className={`fixed inset-0 z-50 flex flex-col items-center justify-center overflow-hidden transition-opacity duration-300 ${
+            videoFadingOut ? 'opacity-0 pointer-events-none' : 'opacity-100'
+          } ${videoIsLightBg ? 'bg-white' : 'bg-[#050712]'}`}
+        >
+          {/* Exact 466:850 Portrait Stage — HD 932×1700 video with clickable real buttons directly aligned */}
+          <div className="relative aspect-[466/850] h-[min(100dvh,calc(100vw*850/466))] max-h-[100dvh] max-w-[100vw] mx-auto select-none">
+            <video
+              ref={welcomeVideoRef}
+              src={videoSrc}
+              autoPlay
+              muted
+              playsInline
+              preload="auto"
+              onTimeUpdate={(e) => {
+                const tSec = e.currentTarget.currentTime;
+                if (tSec >= 0.65 && !videoIsLightBg) setVideoIsLightBg(true);
+                if (tSec >= 4.65 && !videoFadingOut) dismissWelcomeVideo();
+              }}
+              onEnded={dismissWelcomeVideo}
+              onError={() => {
+                if (videoSrc !== WELCOME_LOGIN_VIDEO_FALLBACK_SRC) {
+                  setVideoSrc(WELCOME_LOGIN_VIDEO_FALLBACK_SRC);
+                } else {
+                  setVideoDismissed(true);
+                }
+              }}
+              className="w-full h-full object-contain block pointer-events-none"
+            />
+
+            {/* Real clickable overlays aligned directly over the video's painted buttons */}
+            <button
+              type="button"
+              onClick={() => openPortal('customer')}
+              aria-label={t('welcome.customerLogin')}
+              className="absolute top-[65.4%] left-[3%] right-[3%] h-[8.8%] rounded-full bg-transparent hover:bg-white/10 active:bg-black/10 cursor-pointer z-20"
+            />
+            <button
+              type="button"
+              onClick={() => openPortal('retailer')}
+              aria-label={t('welcome.retailerLogin')}
+              className="absolute top-[75.6%] left-[3%] right-[3%] h-[8.8%] rounded-full bg-transparent hover:bg-white/10 active:bg-black/10 cursor-pointer z-20"
+            />
+            <button
+              type="button"
+              onClick={() => openPortal('distributor')}
+              aria-label={t('welcome.distributorLogin')}
+              className="absolute top-[85.8%] left-[3%] right-[3%] h-[8.2%] rounded-full bg-transparent hover:bg-white/10 active:bg-black/10 cursor-pointer z-20"
+            />
+            <button
+              type="button"
+              onClick={() => openPortal('admin')}
+              aria-label={t('welcome.adminConsoleBtn')}
+              className="absolute top-[94.3%] left-[24%] right-[24%] h-[4.8%] rounded-full bg-transparent hover:bg-slate-900/5 active:bg-slate-900/12 cursor-pointer z-20"
+            />
+          </div>
+        </div>
+      )}
+
       <div className="w-full max-w-3xl mx-auto px-4 sm:px-6 flex justify-end">
         <LanguageQuickToggle onOpenModal={openLanguageSelector} />
       </div>

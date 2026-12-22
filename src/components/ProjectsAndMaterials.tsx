@@ -52,7 +52,9 @@ import {
   AiScannedProductResult,
   type AiUploadServiceStatus,
   type BarcodeCatalogLookupResult,
+  type SmartNameAutofillResult,
   analyzeProductLinkWithAi,
+  autofillProductByNameWithAi,
   batchEnhanceProductPhotos,
   fetchAiUploadCapabilities,
   lookupBarcodeCatalog,
@@ -970,8 +972,9 @@ export const AddMaterialView: React.FC<AddMaterialViewProps> = ({
   });
 
   const [aiScanning, setAiScanning] = useState(false);
-  const [aiScanSource, setAiScanSource] = useState<'photos' | 'link' | null>(null);
+  const [aiScanSource, setAiScanSource] = useState<'photos' | 'link' | 'name' | null>(null);
   const [aiScanResult, setAiScanResult] = useState<AiScannedProductResult | null>(null);
+  const [smartNameResult, setSmartNameResult] = useState<SmartNameAutofillResult | null>(null);
   const [aiError, setAiError] = useState('');
   const [aiVerifiedConfirm, setAiVerifiedConfirm] = useState(true);
 
@@ -1555,6 +1558,110 @@ export const AddMaterialView: React.FC<AddMaterialViewProps> = ({
     }
   };
 
+  const handleAutofillByName = async () => {
+    const query = itemName.trim();
+    if (query.length < 2) {
+      setAiError(
+        isHi
+          ? 'कृपया पहले उत्पाद का नाम (कम से कम 2 अक्षर) लिखें, फिर AI Auto Fill दबाएँ।'
+          : 'Please enter a product name (at least 2 characters) first, then click AI Auto Fill.'
+      );
+      return;
+    }
+
+    setAiScanning(true);
+    setAiScanSource('name');
+    setAiError('');
+    setSmartNameResult(null);
+    setAiVerifiedConfirm(false);
+
+    try {
+      const result = await autofillProductByNameWithAi({
+        productName: query,
+        barcode: barcode.trim() || undefined,
+        categoryHint: type.trim() || shopType || undefined,
+        role: 'retailer',
+      });
+      setSmartNameResult(result);
+      setFieldsRequiringConfirmation(result.fieldsRequiringConfirmation);
+
+      if (result.identified) {
+        if (result.productName) setItemName(result.productName);
+        if (result.category && !type.trim()) {
+          handleCategoryChange(result.category);
+        } else if (result.category && (!editingMaterial || !type.trim())) {
+          handleCategoryChange(result.category);
+        }
+        if (result.subcategory && !subcategory.trim()) setSubcategory(result.subcategory);
+        if (result.brand && !company.trim()) setCompany(result.brand);
+        if (result.productType && !variant.trim()) setVariant(result.productType.slice(0, 120));
+        if (result.weightOrVolume && !weightText.trim()) setWeightText(result.weightOrVolume);
+        if (result.weightOrVolume && !quantityLabel.trim()) setQuantityLabel(result.weightOrVolume);
+        if (result.packagingType && !packagingDetails.trim()) setPackagingDetails(result.packagingType);
+        if (result.unit && (!unit.trim() || unit === formConfig.defaultUnit)) setUnit(result.unit);
+        if (result.description && !description.trim()) setDescription(result.description);
+        if (result.barcode && !barcode.trim()) setBarcode(result.barcode);
+        if (result.features.length > 0 && features.length === 0) setFeatures(result.features);
+        // Never overwrite existing selling price, MRP, stock, or uploaded photos without permission
+        if (result.mrp !== null && result.mrp > 0 && !mrp.trim()) setMrp(String(result.mrp));
+        if (result.imageUrl && photos.length === 0) {
+          setPhotos([
+            {
+              id: `catalog-verified-${Date.now()}`,
+              previewUrl: result.imageUrl,
+              existingUrl: result.imageUrl,
+            },
+          ]);
+        }
+
+        // Safely map manufacturer, countryOfOrigin, and all verified specs inside Firestore-allowed `specifications`
+        const nextSpecsToMerge: ProductSpecification[] = [...result.specifications.map((s) => ({
+          label: s.label,
+          value: s.value,
+          confirmed: Boolean(s.confirmed),
+        }))];
+        if (result.manufacturer) {
+          nextSpecsToMerge.push({ label: 'Manufacturer', value: result.manufacturer, confirmed: false });
+          if (!company.trim() && !result.brand) setCompany(result.manufacturer.slice(0, 80));
+        }
+        if (result.countryOfOrigin) {
+          nextSpecsToMerge.push({ label: 'Country of Origin', value: result.countryOfOrigin, confirmed: false });
+        }
+        const targetCat = result.category || type;
+        setSpecifications((prev) => {
+          const merged = new Map<string, ProductSpecification>();
+          for (const s of nextSpecsToMerge) {
+            if (s.label.trim() && s.value.trim()) {
+              merged.set(s.label.trim().toLowerCase(), s);
+            }
+          }
+          for (const s of prev) {
+            if (s.label.trim() && s.value.trim()) {
+              merged.set(s.label.trim().toLowerCase(), s);
+            }
+          }
+          return buildEmptySpecsForCategory(targetCat, Array.from(merged.values()));
+        });
+
+        if (!manualGstSelectedRef.current) {
+          if (result.hsnCode) setHsnCode(result.hsnCode.slice(0, 16));
+          if (result.gstPercent) setGstPercent(result.gstPercent);
+        }
+      }
+    } catch (err) {
+      setAiError(
+        err instanceof Error
+          ? err.message
+          : isHi
+            ? 'AI Auto Fill अभी उपलब्ध नहीं है। कृपया विवरण स्वयं भरें।'
+            : 'AI Auto Fill failed right now. Please enter product details manually.'
+      );
+      setAiVerifiedConfirm(true);
+    } finally {
+      setAiScanning(false);
+    }
+  };
+
   const createDraftPhotosFromFiles = (accepted: File[]): DraftProductPhoto[] =>
     accepted.map((file, idx) => {
       const objUrl = URL.createObjectURL(file);
@@ -1916,21 +2023,46 @@ export const AddMaterialView: React.FC<AddMaterialViewProps> = ({
 
       if (res.found && res.product) {
         const p = res.product;
-        if (p.productName) setItemName(p.productName);
-        if (p.brand) setCompany(p.brand);
-        if (p.category) handleCategoryChange(p.category);
-        if (p.subcategory) setSubcategory(p.subcategory);
-        if (p.model) setModel(p.model);
-        if (p.colour) setColor(p.colour);
-        if (p.material) setMaterialText(p.material);
-        if (p.sizeOrVariant) setSizeText(p.sizeOrVariant);
-        if (p.weight) setWeightText(p.weight);
-        if (p.quantity) setQuantityLabel(p.quantity);
-        if (p.unit) setUnit(p.unit);
-        if (p.packagingDetails) setPackagingDetails(p.packagingDetails);
-        if (p.additionalInfo) setAdditionalInfo(p.additionalInfo);
-        if (p.description) setDescription(p.description);
-        if (p.features && p.features.length > 0) setFeatures(p.features);
+        if (p.productName && !itemName.trim()) setItemName(p.productName);
+        if (p.brand && !company.trim()) setCompany(p.brand);
+        if (p.category && !type.trim()) handleCategoryChange(p.category);
+        if (p.subcategory && !subcategory.trim()) setSubcategory(p.subcategory);
+        if (p.model && !model.trim()) setModel(p.model);
+        if (p.colour && !color.trim()) setColor(p.colour);
+        if (p.material && !materialText.trim()) setMaterialText(p.material);
+        if (p.sizeOrVariant && !sizeText.trim()) setSizeText(p.sizeOrVariant);
+        if (p.weight && !weightText.trim()) setWeightText(p.weight);
+        if (p.quantity && !quantityLabel.trim()) setQuantityLabel(p.quantity);
+        if (p.unit && !unit.trim()) setUnit(p.unit);
+        if (p.packagingDetails && !packagingDetails.trim()) setPackagingDetails(p.packagingDetails);
+        if (p.additionalInfo && !additionalInfo.trim()) setAdditionalInfo(p.additionalInfo);
+        if (p.description && !description.trim()) setDescription(p.description);
+        if (p.features && p.features.length > 0 && features.length === 0) setFeatures(p.features);
+        if (p.manufacturer || p.countryOfOrigin) {
+          setSpecifications((prev) => {
+            const merged = new Map<string, ProductSpecification>();
+            for (const s of prev) {
+              if (s.label.trim() && s.value.trim()) merged.set(s.label.trim().toLowerCase(), s);
+            }
+            if (p.manufacturer && !merged.has('manufacturer')) {
+              merged.set('manufacturer', { label: 'Manufacturer', value: p.manufacturer, confirmed: true });
+            }
+            if (p.countryOfOrigin && !merged.has('country of origin')) {
+              merged.set('country of origin', { label: 'Country of Origin', value: p.countryOfOrigin, confirmed: true });
+            }
+            return buildEmptySpecsForCategory(p.category || type, Array.from(merged.values()));
+          });
+        }
+        // Only attach verified catalog photo if retailer has NOT uploaded their own original photo
+        if (p.imageUrl && photos.length === 0) {
+          setPhotos([
+            {
+              id: `bc-verified-${Date.now()}`,
+              previewUrl: p.imageUrl,
+              existingUrl: p.imageUrl,
+            },
+          ]);
+        }
         setBarcodeAutofilled(true);
         setAiVerifiedConfirm(false);
       }
@@ -2461,7 +2593,7 @@ export const AddMaterialView: React.FC<AddMaterialViewProps> = ({
         saleRateInputRef.current?.focus();
         return;
       }
-      if ((aiScanResult || barcodeAutofilled) && !aiVerifiedConfirm) {
+      if ((aiScanResult || smartNameResult || barcodeAutofilled) && !aiVerifiedConfirm) {
         setErrorMsg(
           isHi
             ? 'AI या बारकोड से भरी गई जानकारी को सत्यापित किए बिना सीधे Publish नहीं किया जा सकता। कृपया नीचे सत्यापन चेकबॉक्स टिक करें।'
@@ -2724,7 +2856,7 @@ export const AddMaterialView: React.FC<AddMaterialViewProps> = ({
         fieldsRequiringConfirmation: [],
         deliveryAvailable,
         aiAssisted: Boolean(
-          aiScanResult?.identified || barcodeAutofilled || editingMaterial?.aiAssisted
+          aiScanResult?.identified || smartNameResult?.identified || barcodeAutofilled || editingMaterial?.aiAssisted
         ),
         aiPhotoshootUsed: usesEnhancedBg || Boolean(editingMaterial?.aiPhotoshootUsed),
         photoshootStatus: usesEnhancedBg
@@ -2826,6 +2958,7 @@ export const AddMaterialView: React.FC<AddMaterialViewProps> = ({
         setDraftVariants([]);
         setActivePhotoIndex(0);
         setAiScanResult(null);
+        setSmartNameResult(null);
         setAiScanSource(null);
         setBarcodeAutofilled(false);
         setBarcodeLookupResult(null);
@@ -3018,7 +3151,7 @@ export const AddMaterialView: React.FC<AddMaterialViewProps> = ({
                   {isHi ? 'AI प्रोडक्ट पहचान' : 'AI Vision Auto-Fill'}
                 </div>
                 <p className="mt-0.5">
-                  {serviceCapabilities?.visionModel || 'gemini-4-hydrogen'} ·{' '}
+                  {serviceCapabilities?.visionModel || 'gemini-3.5-flash-lite'} ·{' '}
                   {isHi ? 'बिल्ट-इन फ़ॉर्म ऑटो-फ़िल' : 'Server-side smart extraction'}
                 </p>
               </div>
@@ -3790,8 +3923,8 @@ export const AddMaterialView: React.FC<AddMaterialViewProps> = ({
           )}
         </div>
 
-        {/* Photo / Link / Barcode Auto-Fill Feedback & Mandatory Verification Gate */}
-        {(aiScanResult || barcodeAutofilled) && !aiScanning && (
+        {/* Photo / Name / Link / Barcode Auto-Fill Feedback & Mandatory Verification Gate */}
+        {(aiScanResult || smartNameResult || barcodeAutofilled) && !aiScanning && (
           <div
             className={`rounded-2xl p-3.5 text-xs border space-y-2.5 ${
               aiVerifiedConfirm
@@ -3803,33 +3936,64 @@ export const AddMaterialView: React.FC<AddMaterialViewProps> = ({
               <div className="flex items-center gap-1.5">
                 <Sparkles className="w-4 h-4 text-[#1565C0] shrink-0" />
                 <span>
-                  {barcodeAutofilled && !aiScanResult
-                    ? isHi
-                      ? 'बारकोड से प्रोडक्ट की जानकारी भर दी गई है — कृपया जाँचकर सत्यापित करें'
-                      : 'Barcode lookup pre-filled details below — please review and verify before publishing'
-                    : aiScanResult?.identified
+                  {smartNameResult && !aiScanResult
+                    ? smartNameResult.identified
                       ? isHi
-                        ? 'AI ने उत्पाद पहचानकर नीचे फॉर्म भर दिया है — कृपया जाँचकर सत्यापित करें'
-                        : 'AI pre-filled the form below — please review and verify before publishing'
-                      : t('product.aiScanFailed')}
+                        ? 'AI ने उत्पाद पहचान लिया — नीचे सभी विवरण जाँचकर सत्यापित करें'
+                        : 'Product Found — AI pre-filled available details below'
+                      : isHi
+                        ? 'उत्पाद की सटीक पहचान नहीं मिली — कृपया विवरण हाथ से भरें'
+                        : 'Product Not Found — Please enter details manually below'
+                    : barcodeAutofilled && !aiScanResult
+                      ? isHi
+                        ? 'बारकोड से प्रोडक्ट की जानकारी भर दी गई है — कृपया जाँचकर सत्यापित करें'
+                        : 'Barcode lookup pre-filled details below — please review and verify before publishing'
+                      : aiScanResult?.identified
+                        ? isHi
+                          ? 'AI ने उत्पाद पहचानकर नीचे फॉर्म भर दिया है — कृपया जाँचकर सत्यापित करें'
+                          : 'AI pre-filled the form below — please review and verify before publishing'
+                        : t('product.aiScanFailed')}
                 </span>
               </div>
-              {aiScanResult && (
+              {(smartNameResult || aiScanResult) && (
                 <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-700">
-                  {aiScanResult.confidence === 'high'
+                  {(smartNameResult?.confidence || aiScanResult?.confidence) === 'high'
                     ? isHi
                       ? 'उच्च सटीकता'
                       : 'High Confidence'
-                    : isHi
-                      ? 'जाँच आवश्यक'
-                      : 'Check Carefully'}
+                    : (smartNameResult?.identified ?? aiScanResult?.identified)
+                      ? isHi
+                        ? 'जाँच आवश्यक'
+                        : 'Verify Manually'
+                      : isHi
+                        ? 'नहीं मिला'
+                        : 'Not Found'}
                 </span>
               )}
             </div>
-            {aiScanResult?.confidenceNote && (
-              <p className="text-[11px] opacity-90">{aiScanResult.confidenceNote}</p>
+            {(smartNameResult?.source || barcodeLookupResult?.source || aiScanResult?.studioCapabilities?.visionModel) && (
+              <p className="text-[11px] font-semibold text-slate-700">
+                {isHi ? 'जानकारी का स्रोत:' : 'Source:'}{' '}
+                <span className="font-extrabold text-[#1565C0]">
+                  {smartNameResult?.source ||
+                    (barcodeAutofilled && !aiScanResult
+                      ? barcodeLookupResult?.source
+                      : `Gemini AI (${aiScanResult?.studioCapabilities?.visionModel || 'gemini-3.5-flash-lite'})`)}
+                </span>
+              </p>
             )}
-            {fieldsRequiringConfirmation.length > 0 && (
+            {(smartNameResult?.confidenceNote || aiScanResult?.confidenceNote) && (
+              <p className="text-[11px] opacity-90">
+                {smartNameResult?.confidenceNote || aiScanResult?.confidenceNote}
+              </p>
+            )}
+            {smartNameResult && smartNameResult.notFoundFields.length > 0 && (
+              <p className="text-[11px] font-semibold text-amber-900">
+                {isHi ? 'नहीं मिला (Not Found — स्वयं भरें):' : 'Not Found (manual verification required):'}{' '}
+                {smartNameResult.notFoundFields.join(', ')}
+              </p>
+            )}
+            {!smartNameResult && fieldsRequiringConfirmation.length > 0 && (
               <p className="text-[11px] font-semibold text-amber-900">
                 {isHi ? 'खाली/अस्पष्ट फ़ील्ड स्वयं भरें:' : 'Please check & complete if available:'}{' '}
                 {fieldsRequiringConfirmation.join(', ')}
@@ -3857,20 +4021,57 @@ export const AddMaterialView: React.FC<AddMaterialViewProps> = ({
           </div>
         )}
 
-        {/* Editable 14-Field Smart Product Form */}
+        {/* Editable Smart Product Form */}
         <div className="space-y-3 pt-1">
-          <label className="block">
-            <span className="text-xs font-semibold text-slate-700">
+          <div className="space-y-1.5">
+            <label htmlFor="opm-retailer-product-name" className="text-xs font-semibold text-slate-700 block">
               {t('product.nameLabel')}
-            </span>
-            <input
-              type="text"
-              value={itemName}
-              onChange={(e) => setItemName(e.target.value)}
-              placeholder={isHi ? 'जैसे, सैमसंग गैलेक्सी A55 / अल्ट्राटेक सीमेंट' : 'e.g. Samsung Galaxy A55 / UltraTech PPC Cement / Pure Basmati Rice'}
-              className="mt-1 w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-slate-50/60 text-sm font-semibold text-slate-900 outline-none focus:border-[#1565C0] focus:bg-white"
-            />
-          </label>
+            </label>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                id="opm-retailer-product-name"
+                type="text"
+                value={itemName}
+                onChange={(e) => setItemName(e.target.value)}
+                placeholder={isHi ? 'जैसे, अमूल ताज़ा दूध 1 लीटर / UltraTech Cement' : 'e.g. Amul Taaza Milk 1 Litre / UltraTech PPC Cement'}
+                className="flex-1 px-3 py-2.5 rounded-xl border border-slate-200 bg-slate-50/60 text-sm font-semibold text-slate-900 outline-none focus:border-[#1565C0] focus:bg-white"
+              />
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={aiScanning || saving || itemName.trim().length < 2}
+                  onClick={() => void handleAutofillByName()}
+                  className="min-h-[42px] px-4 rounded-xl bg-[#1565C0] hover:bg-[#0D47A1] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  {aiScanning && aiScanSource === 'name' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-3.5 h-3.5" />
+                  )}
+                  <span>{isHi ? 'AI Auto Fill' : 'AI Auto Fill'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={aiScanning || saving}
+                  onClick={() => setEntryMode('barcode')}
+                  className="min-h-[42px] px-3 rounded-xl bg-[#EAF3FF] hover:bg-[#DCEBFF] border border-[#CFE2FF] text-[#1565C0] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <Barcode className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">{isHi ? 'स्कैन करें' : 'Scan Barcode'}</span>
+                </button>
+              </div>
+            </div>
+            {aiScanning && aiScanSource === 'name' && (
+              <p className="text-[11px] font-semibold text-[#1565C0] flex items-center gap-1.5">
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                <span>
+                  {isHi
+                    ? 'AI उत्पाद की पहचान कर जानकारी भर रहा है (हिंदी/अंग्रेज़ी)...'
+                    : 'AI is identifying the product and auto-filling available details...'}
+                </span>
+              </p>
+            )}
+          </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <label className="block">

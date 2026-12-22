@@ -2851,308 +2851,21 @@ export const NearbyShopsView: React.FC<NearbyShopsViewProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* Real GPS & Pan-India Full Address Search */}
-      <form
-        onSubmit={(e) => void handleApplyAddress(e)}
-        className="bg-white rounded-2xl border border-slate-200 p-3.5 sm:p-4 space-y-3 shadow-sm relative"
-      >
-        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2.5">
-          <div className="flex items-start gap-2.5 min-w-0 flex-1">
-            <div className="w-8 h-8 rounded-full bg-indigo-50 text-[#2800B8] flex items-center justify-center shrink-0 mt-0.5">
-              <MapPin className="w-4 h-4" />
-            </div>
-            <div className="min-w-0 flex-1 space-y-1">
-              <div className="text-[11px] font-bold text-slate-500">
-                {t('home.savedDeliveryAddr')}
-              </div>
-              <p className="text-xs sm:text-sm font-bold text-slate-900 whitespace-normal break-words leading-snug">
-                {hasCustomerCoords
-                  ? fullSavedAddress || t('home.gpsLocked')
-                  : t('home.confirmLocTitle')}
-              </p>
-              {hasCustomerCoords ? (
-                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                  {customerProfile.city && (
-                    <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-semibold">
-                      {customerProfile.city}
-                    </span>
-                  )}
-                  {customerProfile.district && (
-                    <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-semibold">
-                      {t('home.districtTag', { val: customerProfile.district })}
-                    </span>
-                  )}
-                  {customerProfile.state && (
-                    <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-semibold">
-                      {customerProfile.state}
-                    </span>
-                  )}
-                  {customerProfile.pincode && (
-                    <span className="px-2 py-0.5 rounded-md bg-indigo-100 text-[#2800B8] font-bold tabular-nums">
-                      {t('home.pinTag', { val: customerProfile.pincode })}
-                    </span>
-                  )}
-                  <span className="text-slate-400 font-mono-num">
-                    ({customerProfile.lat.toFixed(4)}, {customerProfile.lng.toFixed(4)})
-                  </span>
-                </div>
-              ) : (
-                <p className="text-[11px] text-slate-500">
-                  {t('home.allowGpsHint')}
-                </p>
-              )}
-            </div>
-          </div>
-          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-            {onNavigate && (
-              <button
-                type="button"
-                onClick={() => onNavigate('city-discovery')}
-                className="px-3 py-2 rounded-xl border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-[#2800B8] text-xs font-bold flex items-center gap-1 cursor-pointer"
-              >
-                <Compass className="w-3.5 h-3.5" />
-                <span>City & Category</span>
-              </button>
-            )}
-            <button
-              type="button"
-              disabled={searching}
-              onClick={() => void handleDetectGps()}
-              className="px-3 py-2 rounded-xl bg-[#0066FF] text-white text-xs font-bold cursor-pointer disabled:opacity-60"
-            >
-              {searching ? t('home.detecting') : t('home.useGps')}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                productSearchCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                productSearchInputRef.current?.focus();
-              }}
-              className="min-w-[40px] min-h-[40px] rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center shrink-0 cursor-pointer"
-              aria-label="Adjust search radius"
-            >
-              <Settings2 className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-
-        <div className="space-y-2.5 pt-1 border-t border-slate-100">
-          <PanIndiaAddressSearch
-            initialValue={addrDraft}
-            placeholder="Enter complete address (e.g. Parwariya Village, Fatehganj West, Tehsil Meerganj, District Bareilly, UP 243501)"
-            searchBusy={searching}
-            onQueryChange={(val) => {
-              setAddrDraft(val);
-            }}
-            onSearchSubmit={(q) => void handleSearchCompleteAddress(q)}
-            onSelectSuggestion={handlePickSuggestion}
-          />
-          <div className="grid grid-cols-2 sm:grid-cols-12 gap-2">
-            <input
-              type="text"
-              value={houseNoDraft}
-              onChange={(e) => setHouseNoDraft(e.target.value)}
-              placeholder="House / Shop No."
-              className="col-span-1 sm:col-span-3 px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-900 outline-none focus:border-[#2800B8]"
-            />
-            <input
-              type="text"
-              value={landmarkDraft}
-              onChange={(e) => setLandmarkDraft(e.target.value)}
-              placeholder="Gali / Mohalla / Landmark"
-              className="col-span-1 sm:col-span-3 px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-900 outline-none focus:border-[#2800B8]"
-            />
-            <input
-              type="text"
-              value={cityDraft}
-              onChange={(e) => setCityDraft(e.target.value)}
-              placeholder="Village / City *"
-              className="col-span-1 sm:col-span-2 px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-900 outline-none focus:border-[#2800B8]"
-            />
-            <input
-              type="text"
-              value={tehsilDraft}
-              onChange={(e) => setTehsilDraft(e.target.value)}
-              placeholder="Tehsil / Block"
-              className="col-span-1 sm:col-span-2 px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-900 outline-none focus:border-[#2800B8]"
-            />
-            <input
-              type="text"
-              value={districtDraft}
-              onChange={(e) => setDistrictDraft(e.target.value)}
-              placeholder="District *"
-              className="col-span-1 sm:col-span-2 px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-900 outline-none focus:border-[#2800B8]"
-            />
-            <input
-              type="text"
-              value={stateDraft}
-              onChange={(e) => setStateDraft(e.target.value)}
-              placeholder="State (e.g. Uttar Pradesh)"
-              className="col-span-1 sm:col-span-4 px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-900 outline-none focus:border-[#2800B8]"
-            />
-            <input
-              type="text"
-              maxLength={6}
-              value={pinDraft}
-              onChange={(e) => {
-                setPinDraft(e.target.value.replace(/[^\d]/g, '').slice(0, 6));
-              }}
-              placeholder="Postal PIN (Optional)"
-              className="col-span-1 sm:col-span-2 px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-900 outline-none tabular-nums focus:border-[#2800B8]"
-            />
-            <button
-              type="button"
-              onClick={() => setShowCustomerPinMap((v) => !v)}
-              className="col-span-1 sm:col-span-3 px-3 py-2 rounded-xl border border-indigo-200 bg-indigo-50/80 hover:bg-indigo-100 text-[#2800B8] text-xs font-bold flex items-center justify-center gap-1 cursor-pointer"
-            >
-              <MapPin className="w-3.5 h-3.5" />
-              <span>{showCustomerPinMap ? 'Hide Map Pin' : 'Adjust Map Pin'}</span>
-            </button>
-            <button
-              type="submit"
-              disabled={searching}
-              className="col-span-1 sm:col-span-3 px-3 py-2 rounded-xl bg-[#2800B8] hover:bg-[#1E008C] text-white text-xs font-bold flex items-center justify-center gap-1 cursor-pointer disabled:opacity-60"
-            >
-              <Search className="w-3.5 h-3.5" />
-              <span>{searching ? t('common.loading') : t('shops.find15KmBtn')}</span>
-            </button>
-          </div>
-
-          {geoCandidates.length > 1 && (
-            <div className="rounded-2xl border border-indigo-200 bg-indigo-50/40 p-2.5 space-y-1.5">
-              <div className="text-[11px] font-bold text-[#2800B8]">
-                Multiple matching places found — select your exact village/locality:
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-44 overflow-y-auto">
-                {geoCandidates.map((cand) => (
-                  <button
-                    key={cand.id}
-                    type="button"
-                    onClick={() => handlePickSuggestion(cand)}
-                    className="text-left px-2.5 py-2 rounded-xl bg-white border border-slate-200 hover:border-[#2800B8] text-xs cursor-pointer"
-                  >
-                    <div className="font-bold text-slate-900 line-clamp-1">{cand.formatted}</div>
-                    <div className="text-[10px] text-slate-600 line-clamp-1">
-                      {[cand.city, cand.tehsil, cand.district, cand.state].filter(Boolean).join(' · ')}
-                    </div>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {(showCustomerPinMap || needsPinConfirm) && (
-            <LocationPinPickerMap
-              lat={draftPinCoords.lat}
-              lng={draftPinCoords.lng}
-              locationSource={draftPinCoords.source}
-              requiresPinConfirmation={needsPinConfirm}
-              heightClassName="h-48"
-              title="Pin Exact Village / Delivery Spot on Map"
-              addressLabel={liveDraftPreview || fullSavedAddress}
-              busyGps={searching}
-              onRequestLiveGps={() => {
-                setNeedsPinConfirm(false);
-                void handleDetectGps();
-              }}
-              onConfirmCurrentPin={() => {
-                setNeedsPinConfirm(false);
-                setSearchErr('');
-                onUpdateCustomerLocation({
-                  address: addrDraft.trim() || liveDraftPreview || 'Delivery Site',
-                  villageLocality: villageDraft.trim() || undefined,
-                  town: townDraft.trim() || undefined,
-                  city: cityDraft.trim(),
-                  tehsil: tehsilDraft.trim(),
-                  district: districtDraft.trim(),
-                  state: stateDraft.trim(),
-                  pincode: pinDraft.trim(),
-                  houseNo: houseNoDraft.trim(),
-                  landmark: landmarkDraft.trim(),
-                  lat: draftPinCoords.lat,
-                  lng: draftPinCoords.lng,
-                  locationSource: 'map-pin',
-                  locationConfirmed: true,
-                });
-              }}
-              onChangeCoordinates={(nextLat, nextLng, src) => {
-                setNeedsPinConfirm(false);
-                setSearchErr('');
-                setDraftPinCoords({ lat: nextLat, lng: nextLng, source: src });
-                onUpdateCustomerLocation({
-                  address: addrDraft.trim() || liveDraftPreview || 'Delivery Site',
-                  villageLocality: villageDraft.trim() || undefined,
-                  town: townDraft.trim() || undefined,
-                  city: cityDraft.trim(),
-                  tehsil: tehsilDraft.trim(),
-                  district: districtDraft.trim(),
-                  state: stateDraft.trim(),
-                  pincode: pinDraft.trim(),
-                  houseNo: houseNoDraft.trim(),
-                  landmark: landmarkDraft.trim(),
-                  lat: nextLat,
-                  lng: nextLng,
-                  locationSource: src,
-                  locationConfirmed: true,
-                });
-              }}
-            />
-          )}
-
-          {(pinBusy || pinInfo || pinErr) && (
-            <div className="rounded-xl bg-indigo-50/70 border border-indigo-200 px-3 py-2 text-[11px] space-y-1.5">
-              {pinBusy && <span className="font-semibold text-[#2800B8]">{t('addr.pinLookingUp')}</span>}
-              {pinErr && <span className="font-semibold text-amber-800">{pinErr}</span>}
-              {pinInfo && !pinBusy && (
-                <>
-                  <div className="font-bold text-slate-900">
-                    Postal PIN {pinInfo.pincode} (text only): {pinInfo.district} · {pinInfo.state}
-                  </div>
-                  {pinInfo.localities.length > 0 && (
-                    <div className="flex flex-wrap items-center gap-1">
-                      <span className="text-slate-600 font-semibold">{t('addr.areaPo')}</span>
-                      {pinInfo.localities.slice(0, 6).map((loc) => (
-                        <button
-                          key={loc}
-                          type="button"
-                          onClick={() => {
-                            setAddrDraft((prev) => prev || loc);
-                            if (!cityDraft) setCityDraft(loc);
-                          }}
-                          className="px-2 py-0.5 rounded-lg bg-white border border-indigo-200 text-[#2800B8] font-bold hover:bg-indigo-100 cursor-pointer"
-                        >
-                          {loc}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </>
-              )}
-            </div>
-          )}
-
-          {liveDraftPreview && (
-            <div className="rounded-xl bg-slate-50 border border-slate-200 px-3 py-2 text-xs text-slate-700 whitespace-normal break-words">
-              <span>{liveDraftPreview}</span>
-            </div>
-          )}
-        </div>
-        {(searchErr || (gpsDenied && gpsNotice)) && (
-          <p className="text-xs font-semibold text-amber-900 bg-amber-50 border border-amber-200 px-3 py-2 rounded-xl whitespace-normal break-words">
-            {searchErr || gpsNotice}
-          </p>
-        )}
-      </form>
-
       {shopsError && (
         <div className="bg-rose-50 border border-rose-200 rounded-2xl p-3.5 text-xs font-semibold text-rose-800">
           {shopsError}
         </div>
       )}
 
-      {/* Map + Shop List */}
+      {(searchErr || (gpsDenied && gpsNotice)) && (
+        <p className="text-xs font-semibold text-amber-900 bg-amber-50 border border-amber-200 px-3.5 py-2.5 rounded-2xl whitespace-normal break-words">
+          {searchErr || gpsNotice}
+        </p>
+      )}
+
+      {/* Search & Shop List first on mobile (matches screenshot); Map sticky on desktop left */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        <div className="lg:col-span-5 lg:sticky lg:top-20">
+        <div className="lg:col-span-5 lg:sticky lg:top-20 order-2 lg:order-1">
           <Suspense fallback={<div className="h-[340px] rounded-3xl bg-slate-100 animate-pulse border border-slate-200" />}>
             <NearbyShopsMap
               shops={displayedShops}
@@ -3167,8 +2880,8 @@ export const NearbyShopsView: React.FC<NearbyShopsViewProps> = ({
           </Suspense>
         </div>
 
-        <div className="lg:col-span-7 space-y-3.5">
-          {/* Large Product Search Box + Search Radius (3 KM, 5 KM, 10 KM, 15 KM) at top of Shop List */}
+        <div className="lg:col-span-7 space-y-3.5 order-1 lg:order-2">
+          {/* Large Product Search Box + Search Radius (3 KM, 5 KM, 10 KM, 15 KM) at top */}
           <div
             id="nearby-product-search-card"
             ref={productSearchCardRef}
@@ -3253,13 +2966,21 @@ export const NearbyShopsView: React.FC<NearbyShopsViewProps> = ({
           </div>
 
           {!hasCustomerCoords ? (
-            <div className="bg-amber-50 rounded-3xl border border-amber-200 p-8 text-center space-y-2">
+            <div className="bg-amber-50 rounded-3xl border border-amber-200 p-6 text-center space-y-3">
               <p className="font-display font-bold text-amber-950">
                 {t('home.confirmLocTitle')}
               </p>
               <p className="text-xs text-amber-800">
                 {t('home.confirmLocDesc')}
               </p>
+              <button
+                type="button"
+                disabled={searching}
+                onClick={() => void handleDetectGps()}
+                className="px-4 py-2 rounded-full bg-[#2800B8] hover:bg-[#1E008C] text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+              >
+                {searching ? t('home.detecting') : t('home.useGps')}
+              </button>
             </div>
           ) : shopsLoading && shopsWithLiveDistance.length === 0 ? (
             <div className="bg-white rounded-3xl border border-slate-200 p-8 flex flex-col items-center justify-center gap-2 text-center">
@@ -3362,8 +3083,8 @@ export const NearbyShopsView: React.FC<NearbyShopsViewProps> = ({
                           <span className="line-clamp-2 break-words">{authenticPlace}</span>
                         </p>
 
-                        <div className="pt-1 flex flex-wrap items-center justify-between gap-2 min-w-0">
-                          <span className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-[#F0ECFF] text-[#2800B8] text-xs font-extrabold tabular-nums whitespace-nowrap max-w-full">
+                        <div className="pt-1 flex flex-col gap-2 min-w-0">
+                          <span className="self-start inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-[#F0ECFF] text-[#2800B8] text-xs font-extrabold tabular-nums whitespace-nowrap max-w-full">
                             <MapPin className="w-3.5 h-3.5 shrink-0" />
                             <span>
                               {shownKm} KM{hasVerifiedRoad ? ` · ${shop.roadDistanceKm} KM road` : ''}
@@ -3376,7 +3097,7 @@ export const NearbyShopsView: React.FC<NearbyShopsViewProps> = ({
                               e.stopPropagation();
                               onSelectShop(shop);
                             }}
-                            className="shrink-0 ml-auto inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-xl bg-[#2800B8] hover:bg-[#1E008C] active:scale-[0.98] text-white text-xs font-bold whitespace-nowrap cursor-pointer shadow-xs transition-colors"
+                            className="self-end shrink-0 inline-flex items-center justify-center gap-1 px-4 py-1.5 rounded-full bg-[#2800B8] hover:bg-[#1E008C] active:scale-[0.98] text-white text-xs font-bold whitespace-nowrap cursor-pointer shadow-xs transition-colors"
                           >
                             <span>{t('home.viewShop')}</span>
                             <ChevronRight className="w-3.5 h-3.5 shrink-0" />

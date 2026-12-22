@@ -129,8 +129,40 @@ export interface BarcodeCatalogLookupResult {
     additionalInfo: string;
     description: string;
     features: string[];
+    manufacturer?: string;
+    countryOfOrigin?: string;
     imageUrl?: string;
   };
+}
+
+export interface SmartNameAutofillResult {
+  identified: boolean;
+  query: string;
+  productName: string;
+  brand: string;
+  category: string;
+  subcategory: string;
+  productType: string;
+  description: string;
+  weightOrVolume: string;
+  packagingType: string;
+  mrp: number | null;
+  sellingPrice: number | null;
+  unit: string;
+  barcode: string;
+  manufacturer: string;
+  countryOfOrigin: string;
+  hsnCode: string;
+  gstPercent: string;
+  features: string[];
+  specifications: Array<{ label: string; value: string; confirmed?: boolean }>;
+  imageUrl?: string;
+  source: string;
+  modelUsed: string;
+  confidence: 'high' | 'medium' | 'low';
+  confidenceNote: string;
+  fieldsRequiringConfirmation: string[];
+  notFoundFields: string[];
 }
 
 export interface AiUploadServiceStatus {
@@ -175,6 +207,44 @@ export async function lookupBarcodeCatalog(
   }
 
   const format = barcodeFormat || (/^\d{13}$/.test(cleanCode) ? 'EAN-13' : /^\d{8}$/.test(cleanCode) ? 'EAN-8' : 'Code-128 / SKU');
+
+  // 1. Prefer backend unified lookup (Open Food/Beauty/Products Facts + UPCitemdb Trial)
+  const authHeaders = await getAuthHeader().catch(() => ({} as Record<string, string>));
+  if (authHeaders.Authorization) {
+    try {
+      const { res, data } = await fetchApiJson<BarcodeCatalogLookupResult & { error?: string }>(
+        '/api/products/barcode-lookup',
+        {
+          method: 'POST',
+          headers: {
+            ...authHeaders,
+            'Content-Type': 'application/json',
+          },
+          timeoutMs: 12000,
+          body: JSON.stringify({
+            barcode: cleanCode,
+            shopCategoryHint: (shopCategoryHint || '').slice(0, 100),
+          }),
+        }
+      );
+      if (res.ok && typeof data?.found === 'boolean') {
+        return {
+          ...data,
+          barcode: data.barcode || cleanCode,
+          format: data.format || format,
+        };
+      }
+      if (res.status === 400) {
+        throw new Error(data?.error || 'Please enter or scan a valid barcode.');
+      }
+    } catch (err) {
+      if (err instanceof Error && /valid barcode/i.test(err.message)) {
+        throw err;
+      }
+      // Fall through to direct public Open Facts check only if server route is unreachable
+    }
+  }
+
   const endpoints: Array<{ source: string; baseUrl: string }> = [
     { source: 'open-food-facts', baseUrl: 'https://world.openfoodfacts.org' },
     { source: 'open-beauty-facts', baseUrl: 'https://world.openbeautyfacts.org' },
@@ -188,6 +258,9 @@ export async function lookupBarcodeCatalog(
     quantity?: string;
     categories?: string;
     generic_name?: string;
+    manufacturing_places?: string;
+    origins?: string;
+    countries?: string;
     image_front_url?: string;
     image_url?: string;
   }
@@ -197,7 +270,7 @@ export async function lookupBarcodeCatalog(
     const timer = globalThis.setTimeout(() => controller.abort(), 7000);
     try {
       const res = await fetch(
-        `${ep.baseUrl}/api/v2/product/${encodeURIComponent(cleanCode)}.json?fields=product_name,product_name_en,brands,quantity,categories,generic_name,image_front_url,image_url`,
+        `${ep.baseUrl}/api/v2/product/${encodeURIComponent(cleanCode)}.json?fields=product_name,product_name_en,brands,quantity,categories,generic_name,manufacturing_places,origins,countries,image_front_url,image_url`,
         { signal: controller.signal, headers: { Accept: 'application/json' } }
       );
       if (!res.ok) continue;
@@ -208,10 +281,12 @@ export async function lookupBarcodeCatalog(
         const rawQty = String(p?.quantity || '1 pcs').trim();
         const unitMatch = rawQty.match(/(\d+(?:\.\d+)?)\s*(kg|g|gm|l|ltr|ml|pcs|pack|bag|box)/i);
         const unit = unitMatch ? `${unitMatch[1]} ${unitMatch[2]}` : rawQty || '1 pcs';
-        const brand = String(p?.brands || '').split(',')[0]?.trim() || 'Generic';
+        const brand = String(p?.brands || '').split(',')[0]?.trim() || '';
         const category = String(p?.categories || shopCategoryHint || 'General Store')
           .split(',')[0]
           ?.trim() || 'General Store';
+        const manufacturer = String(p?.manufacturing_places || '').replace(/en:/gi, '').split(',')[0]?.trim() || '';
+        const countryOfOrigin = String(p?.origins || p?.countries || '').replace(/en:/gi, '').split(',')[0]?.trim() || '';
         return {
           found: true,
           barcode: cleanCode,
@@ -234,8 +309,10 @@ export async function lookupBarcodeCatalog(
             unit,
             packagingDetails: '',
             additionalInfo: `Source: ${ep.source}`,
-            description: String(p?.generic_name || `${name} by ${brand} (${rawQty}).`).trim(),
+            description: String(p?.generic_name || `${name}${brand ? ` by ${brand}` : ''} (${rawQty}).`).trim(),
             features: [brand, rawQty, category].filter(Boolean),
+            ...(manufacturer ? { manufacturer } : {}),
+            ...(countryOfOrigin ? { countryOfOrigin } : {}),
             imageUrl: p?.image_front_url || p?.image_url || undefined,
           },
         };
@@ -505,8 +582,8 @@ export async function analyzeProductPhotoshootWithAi(
     throw new Error('Please upload at least one product photo or enter a product link.');
   }
 
-  const targetDim = batch.length >= 7 ? 680 : batch.length >= 4 ? 760 : 840;
-  const targetQuality = batch.length >= 7 ? 0.68 : 0.74;
+  const targetDim = batch.length >= 7 ? 640 : batch.length >= 4 ? 720 : 800;
+  const targetQuality = batch.length >= 7 ? 0.66 : 0.72;
 
   const preparedImages =
     batch.length > 0
@@ -521,7 +598,7 @@ export async function analyzeProductPhotoshootWithAi(
       ...authHeaders,
       'Content-Type': 'application/json',
     },
-    timeoutMs: 45000,
+    timeoutMs: 62000,
     body: JSON.stringify({
       ...(preparedImages && preparedImages.length > 0 ? { images: preparedImages } : {}),
       ...(productUrl ? { productUrl: productUrl.slice(0, 500) } : {}),
@@ -564,4 +641,97 @@ export async function scanProductPhotoWithAi(
   shopCategoryHint?: string
 ): Promise<AiScannedProductResult> {
   return scanProductPhotosWithAi([file], { shopCategoryHint });
+}
+
+export async function autofillProductByNameWithAi(input: {
+  productName: string;
+  barcode?: string;
+  categoryHint?: string;
+  role?: 'retailer' | 'distributor';
+}): Promise<SmartNameAutofillResult> {
+  const cleanName = (input.productName || '').trim();
+  if (cleanName.length < 2) {
+    throw new Error('Please enter a product name (at least 2 characters) before clicking AI Auto Fill.');
+  }
+
+  const authHeaders = await getAuthHeader();
+  if (!authHeaders.Authorization) {
+    throw new Error('Please sign in to use AI Smart Auto-Fill.');
+  }
+
+  const { res, data } = await fetchApiJson<
+    Partial<SmartNameAutofillResult> & { error?: string }
+  >('/api/ai/autofill-product-by-name', {
+    method: 'POST',
+    headers: {
+      ...authHeaders,
+      'Content-Type': 'application/json',
+    },
+    timeoutMs: 55000,
+    body: JSON.stringify({
+      productName: cleanName.slice(0, 200),
+      barcode: (input.barcode || '').trim().slice(0, 64),
+      categoryHint: (input.categoryHint || '').trim().slice(0, 100),
+      role: input.role || 'retailer',
+    }),
+  });
+
+  if (!res.ok) {
+    throw new Error(
+      data?.error ||
+        `Could not auto-fill product details right now (HTTP ${res.status}). You can fill in the fields manually.`
+    );
+  }
+
+  const notFoundFields = Array.isArray(data.notFoundFields)
+    ? data.notFoundFields.filter((x): x is string => typeof x === 'string' && Boolean(x.trim()))
+    : [];
+  const fieldsRequiringConfirmation = Array.isArray(data.fieldsRequiringConfirmation)
+    ? data.fieldsRequiringConfirmation.filter(
+        (x): x is string => typeof x === 'string' && Boolean(x.trim())
+      )
+    : [];
+
+  return {
+    identified: Boolean(data.identified),
+    query: typeof data.query === 'string' ? data.query : cleanName,
+    productName: typeof data.productName === 'string' ? data.productName : '',
+    brand: typeof data.brand === 'string' ? data.brand : '',
+    category: typeof data.category === 'string' ? data.category : '',
+    subcategory: typeof data.subcategory === 'string' ? data.subcategory : '',
+    productType: typeof data.productType === 'string' ? data.productType : '',
+    description: typeof data.description === 'string' ? data.description : '',
+    weightOrVolume: typeof data.weightOrVolume === 'string' ? data.weightOrVolume : '',
+    packagingType: typeof data.packagingType === 'string' ? data.packagingType : '',
+    mrp: typeof data.mrp === 'number' && Number.isFinite(data.mrp) ? data.mrp : null,
+    sellingPrice:
+      typeof data.sellingPrice === 'number' && Number.isFinite(data.sellingPrice)
+        ? data.sellingPrice
+        : null,
+    unit: typeof data.unit === 'string' ? data.unit : '',
+    barcode: typeof data.barcode === 'string' ? data.barcode : '',
+    manufacturer: typeof data.manufacturer === 'string' ? data.manufacturer : '',
+    countryOfOrigin: typeof data.countryOfOrigin === 'string' ? data.countryOfOrigin : '',
+    hsnCode: typeof data.hsnCode === 'string' ? data.hsnCode : '',
+    gstPercent: typeof data.gstPercent === 'string' ? data.gstPercent : '',
+    features: Array.isArray(data.features)
+      ? data.features.filter((x): x is string => typeof x === 'string' && Boolean(x.trim()))
+      : [],
+    specifications: Array.isArray(data.specifications)
+      ? data.specifications.filter(
+          (s): s is { label: string; value: string; confirmed?: boolean } =>
+            Boolean(s && typeof s.label === 'string' && typeof s.value === 'string')
+        )
+      : [],
+    imageUrl: typeof data.imageUrl === 'string' ? data.imageUrl : '',
+    source: typeof data.source === 'string' && data.source ? data.source : 'Gemini AI',
+    modelUsed: typeof data.modelUsed === 'string' ? data.modelUsed : 'gemini-3.5-flash-lite',
+    confidence:
+      data.confidence === 'high' || data.confidence === 'medium' || data.confidence === 'low'
+        ? data.confidence
+        : 'low',
+    confidenceNote: typeof data.confidenceNote === 'string' ? data.confidenceNote : '',
+    fieldsRequiringConfirmation,
+    notFoundFields,
+  };
 }

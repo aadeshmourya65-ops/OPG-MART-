@@ -604,7 +604,7 @@ function getGeminiClient(): GoogleGenAI | null {
       apiKey: geminiApiKey,
       httpOptions: {
         headers: {
-          'User-Agent': 'OPM-MART-Marketplace/1.0',
+          'User-Agent': 'aistudio-build',
         },
       },
     });
@@ -2296,7 +2296,8 @@ export function createApiApp(): express.Express {
     const aiReady = Boolean(getGeminiClient());
     res.json({
       visionConfigured: aiReady,
-      visionModel: 'gemini-4-hydrogen',
+      visionModel: 'gemini-3.5-flash-lite',
+      autofillByNameModel: 'gemini-3.5-flash-lite',
       generativeImageModelAvailable: false,
       studioMode: aiReady ? 'vision-guided-bg-removal-studio' : 'neural-bg-removal-studio',
       bgRemoval,
@@ -2306,8 +2307,14 @@ export function createApiApp(): express.Express {
       maxBatchPhotos: 12,
       services: [
         {
+          id: 'ai-name-autofill',
+          name: 'Smart Name AI Auto-Fill (Hindi + English · gemini-3.5-flash-lite)',
+          configured: aiReady,
+          costLabel: 'Standard Gemini API tier (fast ~2s / low token cost)',
+        },
+        {
           id: 'ai-vision',
-          name: 'Photo + Link AI Auto-Fill (gemini-4-hydrogen)',
+          name: 'Photo + Link AI Auto-Fill (gemini-3.5-flash-lite)',
           configured: aiReady,
           costLabel: 'Standard Gemini API tier (free quota / low token cost)',
         },
@@ -2325,7 +2332,7 @@ export function createApiApp(): express.Express {
         },
       ],
       note: aiReady
-        ? `Real background removal (${bgRemoval.activeProvider}), pure #FFFFFF studio + transparent PNG cutout, HD WebP optimization, and Gemini Vision (gemini-4-hydrogen) analysis are active.`
+        ? `Real background removal (${bgRemoval.activeProvider}), pure #FFFFFF studio + transparent PNG cutout, HD WebP optimization, and fast Gemini AI (gemini-3.5-flash-lite) Smart Auto-Fill are active.`
         : `Real background removal (${bgRemoval.activeProvider}), pure #FFFFFF studio + transparent PNG cutout, and HD WebP optimization are active.`,
     });
   });
@@ -2370,11 +2377,19 @@ export function createApiApp(): express.Express {
       throw new Error('GEMINI_NOT_CONFIGURED');
     }
 
+    const aiPhotos =
+      cleanedPhotos.length <= 6
+        ? cleanedPhotos
+        : Array.from({ length: 6 }, (_, i) => {
+            const idx = Math.round((i * (cleanedPhotos.length - 1)) / 5);
+            return cleanedPhotos[idx];
+          });
+
     const categoryVisionGuide = buildCategoryVisionInstructions(shopHint);
     const systemPrompt = [
       'You are an Indian universal retail catalog, product specification & GST HSN listing assistant for OPM MART.',
-      cleanedPhotos.length > 0
-        ? `Analyze ALL ${cleanedPhotos.length} uploaded product photo(s) TOGETHER as multiple views (front, back, label, box, detail) of the SAME product.`
+      aiPhotos.length > 0
+        ? `Analyze ALL ${aiPhotos.length} uploaded product photo(s) TOGETHER as multiple views (front, back, label, box, detail) of the SAME product.`
         : 'Analyze the verified Company / Product Link webpage excerpt below to populate accurate product catalog details.',
       "Supported categories include: Women's Clothing, Men's Clothing, Clothing, Footwear, Mobile Phones, Electronics, Furniture, Grocery, Building Materials, Cement, Sand, Bricks, Steel, Hardware, Paint, Fruits & Vegetables, Medical, Stationery, Cosmetics, Dairy, Restaurant/Food, and any custom retail category.",
       '',
@@ -2392,11 +2407,11 @@ export function createApiApp(): express.Express {
     ].join('\n');
 
     const promptSegments: string[] = [];
-    if (cleanedPhotos.length > 0) {
+    if (aiPhotos.length > 0) {
       promptSegments.push(
         shopHint
-          ? `Analyze all ${cleanedPhotos.length} photo(s) together (category/shop context: "${shopHint}").`
-          : `Analyze all ${cleanedPhotos.length} photo(s) together.`
+          ? `Analyze all ${aiPhotos.length} photo(s) together (category/shop context: "${shopHint}").`
+          : `Analyze all ${aiPhotos.length} photo(s) together.`
       );
     } else if (shopHint) {
       promptSegments.push(`Analyze the product from the reference webpage below (category/shop context: "${shopHint}").`);
@@ -2412,215 +2427,274 @@ export function createApiApp(): express.Express {
     }
 
     const userPrompt = promptSegments.join(' ');
-
-    const callVision = () =>
-      Promise.race([
-        activeGemini.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: {
-            parts: [
-              ...cleanedPhotos.map((img) => ({
-                inlineData: {
-                  mimeType: img.mimeType,
-                  data: img.data,
-                },
-              })),
-              { text: userPrompt },
-            ],
-          },
-        config: {
-          systemInstruction: systemPrompt,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              identified: {
-                type: Type.BOOLEAN,
-                description: 'True if a recognizable product is identified from photos and/or product link.',
-              },
-              productName: {
-                type: Type.STRING,
-                description: 'Concise accurate product title. Empty string if unclear.',
-              },
-              category: {
-                type: Type.STRING,
-                description:
-                  "Best category from Women's Clothing, Men's Clothing, Footwear, Mobile Phones, Electronics, Furniture, Grocery, Building Materials, Cement, Steel, Fruits & Vegetables, Medical, Dairy, Restaurant/Food, or accurate custom category.",
-              },
-              subcategory: {
-                type: Type.STRING,
-                description:
-                  'Specific subcategory e.g. "Salwar Suit", "Formal Shirt", "Running Shoes", "5G Smartphone", "Teak Chair", "Atta Packet", "PPC Cement". Empty if unclear.',
-              },
-              brand: {
-                type: Type.STRING,
-                description: 'Brand or manufacturer name if clearly visible or verified in link. Empty string if unbranded or unclear.',
-              },
-              model: {
-                type: Type.STRING,
-                description: 'Exact model name/number ONLY if clearly legible in photos or stated on official product link. Otherwise "".',
-              },
-              productType: {
-                type: Type.STRING,
-                description: 'Specific product style or variant summary. Empty string if unclear.',
-              },
-              colour: {
-                type: Type.STRING,
-                description: 'True colour(s) visible on product or verified in product link. Empty string if unclear.',
-              },
-              material: {
-                type: Type.STRING,
-                description: 'Visible fabric or construction material ONLY if clearly observable or stated (e.g. Cotton, Leather, Wood, HDPE). Otherwise "".',
-              },
-              sizeOrVariant: {
-                type: Type.STRING,
-                description: 'Visible size, dimensions, RAM/storage combo, grade, or variant if readable/stated. Otherwise "".',
-              },
-              weight: {
-                type: Type.STRING,
-                description: 'Net weight, gross weight, or volume ONLY if clearly printed or stated (e.g. "50 Kg", "500 g", "1 Litre", "185 g"). Otherwise "".',
-              },
-              quantity: {
-                type: Type.STRING,
-                description: 'Printed pack count or net quantity ONLY if readable (e.g. "Pack of 2", "50 Kg Bag"). Otherwise "".',
-              },
-              unit: {
-                type: Type.STRING,
-                description: 'Recommended selling unit such as Piece, Pair, Set, Bag, Kg, 500g, Litre, Packet, Box, Ton, Plate, Meter, Feet, Strip, Bottle, Dozen.',
-              },
-              packagingDetails: {
-                type: Type.STRING,
-                description: 'Packaging type & pack contents ONLY if visible or stated (e.g. "Sealed Cardboard Box with Charger", "50 Kg Moisture-Proof HDPE Bag"). Otherwise "".',
-              },
-              additionalInfo: {
-                type: Type.STRING,
-                description: 'Other verified product details like warranty, shelf life, certifications (ISI/FSSAI/BIS), care instructions, or compatibility. Otherwise "".',
-              },
-              description: {
-                type: Type.STRING,
-                description: 'Helpful 2-3 sentence shopper-ready product description grounded strictly in verified product details.',
-              },
-              features: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-                description: 'Up to 10 concise visible/verified product highlights or key features.',
-              },
-              specifications: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    label: { type: Type.STRING },
-                    value: { type: Type.STRING },
-                    confirmed: { type: Type.BOOLEAN },
-                  },
-                  required: ['label', 'value'],
-                },
-                description: 'Category-specific key/value attributes observed in photos or verified product page (never invent values or prices).',
-              },
-              fieldsRequiringConfirmation: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-                description: 'List of attributes that could not be verified with certainty and must be confirmed by the retailer.',
-              },
-              hsnCode: {
-                type: Type.STRING,
-                description: '4-to-8 digit Indian HSN code (digits only) if confident, otherwise "".',
-              },
-              gstPercent: {
-                type: Type.STRING,
-                description: 'Applicable Indian GST slab ("0", "5", "12", "18", "28") ONLY if confident, otherwise "".',
-              },
-              gstTaxStatus: {
-                type: Type.STRING,
-                description: 'Tax status: "taxable", "exempt", "nil-rated", "zero-rated", "non-gst", or "".',
-              },
-              confidence: {
-                type: Type.STRING,
-                description: 'Overall identification & classification confidence: "high", "medium", or "low".',
-              },
-              confidenceNote: {
-                type: Type.STRING,
-                description: 'Clear English note summarizing what was extracted and what the seller should verify.',
-              },
-              missingAnglePrompt: {
-                type: Type.STRING,
-                description: 'Helpful prompt telling the seller if another angle (back/label/packaging) helps complete details.',
-              },
-              subjectBounds: {
-                type: Type.ARRAY,
-                items: { type: Type.NUMBER },
-                description: 'Normalized [ymin, xmin, ymax, xmax] bounding box (0 to 1000) enclosing main product in photo #1.',
-              },
-              detailFocusBounds: {
-                type: Type.ARRAY,
-                items: { type: Type.NUMBER },
-                description: 'Normalized [ymin, xmin, ymax, xmax] bounding box (0 to 1000) enclosing key detail region in photo #1.',
-              },
-              lightingDiagnosis: {
-                type: Type.OBJECT,
-                properties: {
-                  brightnessAdjust: { type: Type.NUMBER },
-                  contrastAdjust: { type: Type.NUMBER },
-                  warmth: { type: Type.STRING },
-                  backgroundClutterDetected: { type: Type.BOOLEAN },
-                },
-                required: ['brightnessAdjust', 'contrastAdjust', 'warmth', 'backgroundClutterDetected'],
-              },
-            },
-            required: [
-              'identified',
-              'productName',
-              'category',
-              'subcategory',
-              'brand',
-              'model',
-              'productType',
-              'colour',
-              'material',
-              'sizeOrVariant',
-              'weight',
-              'quantity',
-              'unit',
-              'packagingDetails',
-              'additionalInfo',
-              'description',
-              'features',
-              'specifications',
-              'fieldsRequiringConfirmation',
-              'hsnCode',
-              'gstPercent',
-              'gstTaxStatus',
-              'confidence',
-              'confidenceNote',
-              'missingAnglePrompt',
-              'subjectBounds',
-              'detailFocusBounds',
-              'lightingDiagnosis',
-            ],
-          },
+    const interactionJsonSchema: Record<string, unknown> = {
+      type: 'object',
+      properties: {
+        identified: {
+          type: 'boolean',
+          description: 'True if a recognizable product is identified from photos and/or product link.',
         },
-        }),
-        new Promise<never>((_resolve, reject) => {
-          setTimeout(() => reject(new Error('GEMINI_VISION_TIMEOUT: AI analysis timed out after 42s.')), 42_000);
-        }),
-      ]);
+        productName: {
+          type: 'string',
+          description: 'Concise accurate product title. Empty string if unclear.',
+        },
+        category: {
+          type: 'string',
+          description:
+            "Best category from Women's Clothing, Men's Clothing, Footwear, Mobile Phones, Electronics, Furniture, Grocery, Building Materials, Cement, Steel, Fruits & Vegetables, Medical, Dairy, Restaurant/Food, or accurate custom category.",
+        },
+        subcategory: {
+          type: 'string',
+          description:
+            'Specific subcategory e.g. "Salwar Suit", "Formal Shirt", "Running Shoes", "5G Smartphone", "Teak Chair", "Atta Packet", "PPC Cement". Empty if unclear.',
+        },
+        brand: {
+          type: 'string',
+          description: 'Brand or manufacturer name if clearly visible or verified in link. Empty string if unbranded or unclear.',
+        },
+        model: {
+          type: 'string',
+          description: 'Exact model name/number ONLY if clearly legible in photos or stated on official product link. Otherwise "".',
+        },
+        productType: {
+          type: 'string',
+          description: 'Specific product style or variant summary. Empty string if unclear.',
+        },
+        colour: {
+          type: 'string',
+          description: 'True colour(s) visible on product or verified in product link. Empty string if unclear.',
+        },
+        material: {
+          type: 'string',
+          description: 'Visible fabric or construction material ONLY if clearly observable or stated (e.g. Cotton, Leather, Wood, HDPE). Otherwise "".',
+        },
+        sizeOrVariant: {
+          type: 'string',
+          description: 'Visible size, dimensions, RAM/storage combo, grade, or variant if readable/stated. Otherwise "".',
+        },
+        weight: {
+          type: 'string',
+          description: 'Net weight, gross weight, or volume ONLY if clearly printed or stated (e.g. "50 Kg", "500 g", "1 Litre", "185 g"). Otherwise "".',
+        },
+        quantity: {
+          type: 'string',
+          description: 'Printed pack count or net quantity ONLY if readable (e.g. "Pack of 2", "50 Kg Bag"). Otherwise "".',
+        },
+        unit: {
+          type: 'string',
+          description: 'Recommended selling unit such as Piece, Pair, Set, Bag, Kg, 500g, Litre, Packet, Box, Ton, Plate, Meter, Feet, Strip, Bottle, Dozen.',
+        },
+        packagingDetails: {
+          type: 'string',
+          description: 'Packaging type & pack contents ONLY if visible or stated (e.g. "Sealed Cardboard Box with Charger", "50 Kg Moisture-Proof HDPE Bag"). Otherwise "".',
+        },
+        additionalInfo: {
+          type: 'string',
+          description: 'Other verified product details like warranty, shelf life, certifications (ISI/FSSAI/BIS), care instructions, or compatibility. Otherwise "".',
+        },
+        description: {
+          type: 'string',
+          description: 'Helpful 2-3 sentence shopper-ready product description grounded strictly in verified product details.',
+        },
+        features: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Up to 10 concise visible/verified product highlights or key features.',
+        },
+        specifications: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              label: { type: 'string' },
+              value: { type: 'string' },
+              confirmed: { type: 'boolean' },
+            },
+            required: ['label', 'value'],
+          },
+          description: 'Category-specific key/value attributes observed in photos or verified product page (never invent values or prices).',
+        },
+        fieldsRequiringConfirmation: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'List of attributes that could not be verified with certainty and must be confirmed by the retailer.',
+        },
+        hsnCode: {
+          type: 'string',
+          description: '4-to-8 digit Indian HSN code (digits only) if confident, otherwise "".',
+        },
+        gstPercent: {
+          type: 'string',
+          description: 'Applicable Indian GST slab ("0", "5", "12", "18", "28") ONLY if confident, otherwise "".',
+        },
+        gstTaxStatus: {
+          type: 'string',
+          description: 'Tax status: "taxable", "exempt", "nil-rated", "zero-rated", "non-gst", or "".',
+        },
+        confidence: {
+          type: 'string',
+          description: 'Overall identification & classification confidence: "high", "medium", or "low".',
+        },
+        confidenceNote: {
+          type: 'string',
+          description: 'Clear English note summarizing what was extracted and what the seller should verify.',
+        },
+        missingAnglePrompt: {
+          type: 'string',
+          description: 'Helpful prompt telling the seller if another angle (back/label/packaging) helps complete details.',
+        },
+        subjectBounds: {
+          type: 'array',
+          items: { type: 'number' },
+          description: 'Normalized [ymin, xmin, ymax, xmax] bounding box (0 to 1000) enclosing main product in photo #1.',
+        },
+        detailFocusBounds: {
+          type: 'array',
+          items: { type: 'number' },
+          description: 'Normalized [ymin, xmin, ymax, xmax] bounding box (0 to 1000) enclosing key detail region in photo #1.',
+        },
+        lightingDiagnosis: {
+          type: 'object',
+          properties: {
+            brightnessAdjust: { type: 'number' },
+            contrastAdjust: { type: 'number' },
+            warmth: { type: 'string' },
+            backgroundClutterDetected: { type: 'boolean' },
+          },
+          required: ['brightnessAdjust', 'contrastAdjust', 'warmth', 'backgroundClutterDetected'],
+        },
+      },
+      required: [
+        'identified',
+        'productName',
+        'category',
+        'subcategory',
+        'brand',
+        'model',
+        'productType',
+        'colour',
+        'material',
+        'sizeOrVariant',
+        'weight',
+        'quantity',
+        'unit',
+        'packagingDetails',
+        'additionalInfo',
+        'description',
+        'features',
+        'specifications',
+        'fieldsRequiringConfirmation',
+        'hsnCode',
+        'gstPercent',
+        'gstTaxStatus',
+        'confidence',
+        'confidenceNote',
+        'missingAnglePrompt',
+        'subjectBounds',
+        'detailFocusBounds',
+        'lightingDiagnosis',
+      ],
+    };
 
-    let aiRes;
+    const isTransientGeminiError = (msg: string): boolean =>
+      /(?:503|UNAVAILABLE|high demand|overloaded|DEADLINE_EXCEEDED|GEMINI_VISION_TIMEOUT|timed out|timeout|ETIMEDOUT|ECONNRESET|fetch failed|network)/i.test(
+        msg
+      );
+
+    const isModelUnavailableError = (msg: string): boolean =>
+      /(?:404|NOT_FOUND|model.*not.*found|does not exist|unsupported model)/i.test(msg);
+
+    const callVisionModel = async (
+      model: 'gemini-3.5-flash-lite' | 'gemini-helium',
+      thinkingLevel: 'minimal' | 'low',
+      timeoutMs: number
+    ) => {
+      const blocks: Array<
+        | { type: 'image'; mime_type: string; data: string }
+        | { type: 'text'; text: string }
+      > = [
+        ...aiPhotos.map((img) => ({
+          type: 'image' as const,
+          mime_type: img.mimeType,
+          data: img.data,
+        })),
+        { type: 'text', text: userPrompt },
+      ];
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const startedAt = Date.now();
+      try {
+        const interaction = await Promise.race([
+          activeGemini.interactions.create(
+            {
+              model,
+              input: blocks,
+              system_instruction: systemPrompt,
+              generation_config: { thinking_level: thinkingLevel },
+              response_format: {
+                type: 'text',
+                mime_type: 'application/json',
+                schema: interactionJsonSchema,
+              },
+              store: false,
+            },
+            {
+              timeout_ms: timeoutMs,
+              retries: { strategy: 'none' },
+            }
+          ),
+          new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(
+              () =>
+                reject(
+                  new Error(
+                    `GEMINI_VISION_TIMEOUT: AI analysis timed out after ${Math.round(timeoutMs / 1000)}s.`
+                  )
+                ),
+              timeoutMs + 250
+            );
+          }),
+        ]);
+        return { text: (interaction.output_text || '').trim(), modelUsed: model };
+      } catch (callErr) {
+        const elapsedMs = Date.now() - startedAt;
+        const rawMsg = callErr instanceof Error ? callErr.message : String(callErr);
+        console.warn(
+          `[ai/scan-product] model=${model} thinking=${thinkingLevel} photos=${aiPhotos.length} failed after ${elapsedMs}ms:`,
+          redactSensitiveText(rawMsg)
+        );
+        throw callErr;
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    };
+
+    const totalBudgetMs = 54_000;
+    const deadlineAt = Date.now() + totalBudgetMs;
+    let visionOutput: { text: string; modelUsed: string };
     try {
-      aiRes = await callVision();
+      visionOutput = await callVisionModel('gemini-3.5-flash-lite', 'minimal', 32_000);
     } catch (firstErr) {
-      const msg = firstErr instanceof Error ? firstErr.message : '';
-      if (msg.includes('503') || msg.includes('UNAVAILABLE')) {
-        await new Promise((r) => setTimeout(r, 700));
-        aiRes = await callVision();
+      const msg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+      const remainingMs = deadlineAt - Date.now() - 400;
+      if (isModelUnavailableError(msg) && remainingMs >= 8_000) {
+        visionOutput = await callVisionModel(
+          'gemini-helium',
+          'minimal',
+          Math.min(20_000, remainingMs)
+        );
+      } else if (isTransientGeminiError(msg) && remainingMs >= 8_000) {
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        visionOutput = await callVisionModel(
+          'gemini-3.5-flash-lite',
+          'minimal',
+          Math.min(21_000, deadlineAt - Date.now())
+        );
       } else {
         throw firstErr;
       }
     }
 
-    const rawText = (aiRes.text || '').trim();
+    const rawText = visionOutput.text;
     let parsedJson: Record<string, unknown> = {};
     try {
       parsedJson = JSON.parse(rawText) as Record<string, unknown>;
@@ -2633,7 +2707,10 @@ export function createApiApp(): express.Express {
       }
     }
 
-    return sanitizeAiExtractedProduct(parsedJson, shopHint);
+    return {
+      ...sanitizeAiExtractedProduct(parsedJson, shopHint),
+      modelUsed: visionOutput.modelUsed,
+    };
   }
 
   async function handleAiProductVisionRoute(req: AuthedRequest, res: express.Response) {
@@ -2711,14 +2788,14 @@ export function createApiApp(): express.Express {
             }
           : undefined,
         studioCapabilities: {
-          visionModel: 'gemini-4-hydrogen',
+          visionModel: sanitized.modelUsed || 'gemini-3.5-flash-lite',
           generativeModelAvailable: false,
           studioMode: 'vision-guided-studio',
         },
       });
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
-      console.error('[ai/scan-product] error:', errMsg);
+      console.error('[ai/scan-product] error:', redactSensitiveText(errMsg));
       if (errMsg.includes('RESOURCE_EXHAUSTED') || errMsg.includes('429')) {
         res.status(429).json({
           error: 'AI service is busy right now. Please try again in a few seconds or fill in the details manually.',
@@ -2731,7 +2808,12 @@ export function createApiApp(): express.Express {
         });
         return;
       }
-      if (errMsg.includes('GEMINI_VISION_TIMEOUT') || errMsg.toLowerCase().includes('timed out')) {
+      if (
+        errMsg.includes('GEMINI_VISION_TIMEOUT') ||
+        /timed out|timeout|DEADLINE_EXCEEDED|ETIMEDOUT|ContinuationInterruptedError|aborted/i.test(
+          errMsg
+        )
+      ) {
         res.status(504).json({
           error: 'AI product analysis took too long and timed out. Please retry with fewer photos or enter details manually.',
         });
@@ -2751,6 +2833,439 @@ export function createApiApp(): express.Express {
   app.post('/api/ai/scan-product', requireFirebaseAuth, wrappedAiVisionRoute);
   app.post('/api/ai/analyze-product-link', requireFirebaseAuth, wrappedAiVisionRoute);
   app.post('/api/ai/analyze-product-photoshoot', requireFirebaseAuth, wrappedAiVisionRoute);
+
+  // Server-side Gemini Smart Name-Based Product Auto-Fill (Hindi, English, Hinglish, typos)
+  // Supports both Retailer & Distributor upload forms without requiring a photo upload first.
+  const AutofillByNameSchema = z.object({
+    productName: z.string().trim().min(2).max(200),
+    barcode: z.string().trim().max(64).optional().default(''),
+    categoryHint: z.string().trim().max(100).optional().default(''),
+    role: z.enum(['retailer', 'distributor']).optional().default('retailer'),
+  });
+
+  const cleanAutofillText = (val: unknown, maxLen = 240): string => {
+    if (typeof val !== 'string') return '';
+    const trimmed = val.trim().slice(0, maxLen);
+    if (!trimmed) return '';
+    const lower = trimmed.toLowerCase();
+    if (
+      lower === 'not found' ||
+      lower === 'unknown' ||
+      lower === 'n/a' ||
+      lower === 'na' ||
+      lower === 'none' ||
+      lower === 'null' ||
+      lower === 'undefined' ||
+      lower === 'approx' ||
+      lower === 'approximate' ||
+      lower === 'varies' ||
+      lower === 'tbd'
+    ) {
+      return '';
+    }
+    return trimmed;
+  };
+
+  const cleanAutofillBarcode = (val: unknown): string => {
+    if (typeof val !== 'string') return '';
+    const cleaned = val.trim().replace(/\s+/g, '');
+    if (!/^[a-zA-Z0-9\-_.]{4,64}$/.test(cleaned)) return '';
+    return cleaned;
+  };
+
+  app.post('/api/ai/autofill-product-by-name', requireFirebaseAuth, asyncHandler<AuthedRequest>(async (req, res) => {
+    if (!enforceRateLimit(checkAiEndpointRateLimit, req, res, 'ai-autofill-name')) return;
+
+    const parsed = AutofillByNameSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: 'Please enter a valid product name (at least 2 characters).',
+        details: parsed.error.flatten(),
+      });
+      return;
+    }
+
+    const activeGemini = getGeminiClient();
+    const { productName: rawName, barcode: rawBarcode, categoryHint, role } = parsed.data;
+    const cleanedBarcodeInput = cleanAutofillBarcode(rawBarcode);
+
+    // Step 1: If a barcode was supplied, check verified public catalogs first (real metadata + real image)
+    let barcodeCatalogMatch: Awaited<ReturnType<typeof lookupProductByBarcode>> | null = null;
+    if (cleanedBarcodeInput) {
+      try {
+        const bcRes = await lookupProductByBarcode({
+          barcode: cleanedBarcodeInput,
+          shopCategoryHint: categoryHint,
+        });
+        if (bcRes.found && bcRes.product) {
+          barcodeCatalogMatch = bcRes;
+        }
+      } catch {
+        barcodeCatalogMatch = null;
+      }
+    }
+
+    if (!activeGemini) {
+      res.status(503).json({
+        configured: false,
+        error: 'AI Smart Auto-Fill is not configured (GEMINI_API_KEY missing on server). Please enter product details manually.',
+      });
+      return;
+    }
+
+    const catalogProduct = barcodeCatalogMatch?.product;
+    const systemInstruction = [
+      'You are OPM MART’s Indian Smart Product Auto-Fill Engine supporting both Retailers and Wholesale Distributors.',
+      'Understand product names in English, Hindi (Devanagari), and Hinglish, including spelling mistakes and alternate names (for example: "Amul Taza Dudh 1L" -> "Amul Taaza Toned Milk 1 Litre", "Ultratek siment" -> "UltraTech Cement").',
+      'Identify the real product brand, category, subcategory, product type, standard weight/volume, packaging type, unit, manufacturer, country of origin, Indian HSN code, GST slab, concise description, key features, and verified specifications.',
+      '',
+      'STRICT ANTI-HALLUCINATION RULES (MANDATORY):',
+      '1. NEVER invent, guess, or estimate Barcode / EAN, MRP, Selling Price, or Stock quantity.',
+      '2. Always return "" for barcode unless a verified barcode was explicitly supplied in the input.',
+      '3. Always return null for mrp and null for sellingPrice (do NOT fabricate retail/wholesale prices — the seller will verify and enter them).',
+      '4. Never invent manufacturer names, batch numbers, license numbers, or unverified technical specs — leave unknown string fields strictly as "".',
+      '5. If the input is gibberish, nonsensical, or does not represent a real recognizable product, set identified=false and leave uncertain fields as "".',
+      '6. Never mention prices or MRP inside description, packagingType, features, or specifications.',
+      '7. Include Indian HSN code (4-8 digits) and GST slab ("0", "5", "12", "18", "28") ONLY when confident for Indian GST.',
+      '8. Write confidenceNote in simple clear English noting what was recognized and reminding the seller to verify MRP, Selling Price, Barcode, and Stock.',
+    ].join('\n');
+
+    const promptParts = [
+      `User entered product name: "${rawName}"`,
+      `Account role: ${role}`,
+      categoryHint ? `Category hint: "${categoryHint}"` : '',
+      catalogProduct
+        ? `Verified barcode catalog match (${barcodeCatalogMatch?.source}): name="${catalogProduct.productName}", brand="${catalogProduct.brand}", weight="${catalogProduct.weight}", packaging="${catalogProduct.packagingDetails}", barcode="${catalogProduct.barcode}", manufacturer="${catalogProduct.manufacturer || ''}", country="${catalogProduct.countryOfOrigin || ''}".`
+        : cleanedBarcodeInput
+          ? `Supplied barcode (not matched in public catalog): "${cleanedBarcodeInput}".`
+          : 'No barcode supplied. Leave barcode as "".',
+    ].filter(Boolean);
+
+    const autofillSchema: Record<string, unknown> = {
+      type: 'object',
+      properties: {
+        identified: { type: 'boolean', description: 'True only if this refers to a real recognizable product.' },
+        productName: { type: 'string', description: 'Normalized clean product name with brand & variant/pack size.' },
+        brand: { type: 'string', description: 'Official brand name, or "" if unknown/generic.' },
+        category: { type: 'string', description: 'Best OPM MART category (e.g. Dairy & Milk Shop, Grocery, Building Materials, Cement, Steel, Electronics, Mobile Phones, Clothing, Footwear, Medical & Pharmacy, Cosmetics & Beauty, Furniture, Hardware & Tools, Paint & Polish, Stationery & Books, Fruits & Vegetables, Restaurant/Food).' },
+        subcategory: { type: 'string', description: 'Specific subcategory (e.g. Toned Milk, PPC Cement, Atta, Shampoo, 5G Smartphone).' },
+        productType: { type: 'string', description: 'Specific product type/variant (e.g. UHT Toned Milk, Blended Cement).' },
+        description: { type: 'string', description: 'Helpful 2-3 sentence product description with zero price/MRP mentions.' },
+        weightOrVolume: { type: 'string', description: 'Net weight or volume if clearly specified or standard for this exact SKU (e.g. "1 Litre", "50 Kg", "500 g"), else "".' },
+        packagingType: { type: 'string', description: 'Standard packaging type (e.g. "Tetra Pak Carton", "HDPE Laminated Bag", "Sealed Box"), else "".' },
+        mrp: { type: 'number', nullable: true, description: 'Always null unless explicitly verified from an official price feed.' },
+        sellingPrice: { type: 'number', nullable: true, description: 'Always null — never invent selling prices.' },
+        unit: { type: 'string', description: 'Selling unit (e.g. Litre, Kg, Bag, Piece, Packet, Bottle, Box, Pair, Strip, Carton, Ton).' },
+        barcode: { type: 'string', description: 'Return "" unless verified barcode was explicitly supplied in the prompt.' },
+        manufacturer: { type: 'string', description: 'Verified parent manufacturer/company name (e.g. "GCMMF (Amul)"), or "" if uncertain.' },
+        countryOfOrigin: { type: 'string', description: 'Country of origin ONLY when widely verified for this exact brand/product (e.g. "India"), else "".' },
+        hsnCode: { type: 'string', description: '4-to-8 digit Indian HSN code digits only if confident, else "".' },
+        gstPercent: { type: 'string', description: 'Applicable Indian GST slab ("0","5","12","18","28") only if confident, else "".' },
+        features: { type: 'array', items: { type: 'string' }, description: 'Up to 6 factual highlights with zero price/MRP mentions.' },
+        specifications: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              label: { type: 'string' },
+              value: { type: 'string' },
+            },
+            required: ['label', 'value'],
+          },
+          description: 'Up to 10 verified key/value specifications.',
+        },
+        confidence: { type: 'string', description: '"high", "medium", or "low".' },
+        confidenceNote: { type: 'string', description: 'Short summary explaining what was recognized and what needs manual verification.' },
+      },
+      required: [
+        'identified',
+        'productName',
+        'brand',
+        'category',
+        'subcategory',
+        'productType',
+        'description',
+        'weightOrVolume',
+        'packagingType',
+        'unit',
+        'barcode',
+        'manufacturer',
+        'countryOfOrigin',
+        'hsnCode',
+        'gstPercent',
+        'features',
+        'specifications',
+        'confidence',
+        'confidenceNote',
+      ],
+    };
+
+    const runNameAutofill = async (
+      model: 'gemini-3.5-flash-lite' | 'gemini-helium',
+      thinkingLevel: 'minimal' | 'low',
+      timeoutMs: number
+    ) => {
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const startedAt = Date.now();
+      try {
+        const interaction = await Promise.race([
+          activeGemini.interactions.create(
+            {
+              model,
+              input: promptParts.join('\n'),
+              system_instruction: systemInstruction,
+              generation_config: { thinking_level: thinkingLevel },
+              response_format: {
+                type: 'text',
+                mime_type: 'application/json',
+                schema: autofillSchema,
+              },
+              store: false,
+            },
+            {
+              timeout_ms: timeoutMs,
+              retries: { strategy: 'none' },
+            }
+          ),
+          new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(
+              () =>
+                reject(
+                  new Error(
+                    `GEMINI_AUTOFILL_TIMEOUT: Timed out after ${Math.round(timeoutMs / 1000)}s.`
+                  )
+                ),
+              timeoutMs + 250
+            );
+          }),
+        ]);
+        return { text: (interaction.output_text || '').trim(), modelUsed: model };
+      } catch (callErr) {
+        const elapsedMs = Date.now() - startedAt;
+        const rawMsg = callErr instanceof Error ? callErr.message : String(callErr);
+        console.warn(
+          `[ai/autofill-product-by-name] model=${model} thinking=${thinkingLevel} failed after ${elapsedMs}ms:`,
+          redactSensitiveText(rawMsg)
+        );
+        throw callErr;
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    };
+
+    try {
+      const autofillDeadlineAt = Date.now() + 48_000;
+      let aiOutput: { text: string; modelUsed: string };
+      try {
+        aiOutput = await runNameAutofill('gemini-3.5-flash-lite', 'minimal', 28_000);
+      } catch (firstErr) {
+        const msg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+        const remainingMs = autofillDeadlineAt - Date.now() - 400;
+        const isModelUnavailable =
+          /(?:404|NOT_FOUND|model.*not.*found|does not exist|unsupported model)/i.test(msg);
+        const isTransient =
+          /(?:503|UNAVAILABLE|high demand|overloaded|DEADLINE_EXCEEDED|GEMINI_AUTOFILL_TIMEOUT|timed out|timeout|ETIMEDOUT|ECONNRESET|fetch failed|network)/i.test(
+            msg
+          );
+        if (isModelUnavailable && remainingMs >= 6_000) {
+          aiOutput = await runNameAutofill(
+            'gemini-helium',
+            'minimal',
+            Math.min(18_000, remainingMs)
+          );
+        } else if (isTransient && remainingMs >= 6_000) {
+          await new Promise((resolve) => setTimeout(resolve, 400));
+          aiOutput = await runNameAutofill(
+            'gemini-3.5-flash-lite',
+            'minimal',
+            Math.min(19_000, autofillDeadlineAt - Date.now())
+          );
+        } else {
+          throw firstErr;
+        }
+      }
+
+      let rawJson: Record<string, unknown> = {};
+      try {
+        rawJson = JSON.parse(aiOutput.text) as Record<string, unknown>;
+      } catch {
+        const match = /\{[\s\S]*\}/.exec(aiOutput.text);
+        if (match) {
+          rawJson = JSON.parse(match[0]) as Record<string, unknown>;
+        } else {
+          throw new Error('AI response could not be parsed as JSON.');
+        }
+      }
+
+      const identified = Boolean(rawJson.identified || catalogProduct);
+      const resolvedProductName = cleanAutofillText(
+        catalogProduct?.productName || rawJson.productName || (identified ? rawName : ''),
+        120
+      );
+      const resolvedBrand = cleanAutofillText(catalogProduct?.brand || rawJson.brand, 80);
+      const resolvedCategory = cleanAutofillText(rawJson.category || catalogProduct?.category || categoryHint, 60);
+      const resolvedSubcategory = cleanAutofillText(rawJson.subcategory || catalogProduct?.subcategory, 80);
+      const resolvedProductType = cleanAutofillText(rawJson.productType || rawJson.subcategory, 120);
+      const resolvedDescription = cleanAutofillText(rawJson.description || catalogProduct?.description, 950)
+        .replace(/(?:₹|rs\.?|inr|mrp)\s*[:\-]?\s*\d[\d,.]*/gi, '')
+        .trim();
+      const resolvedWeight = cleanAutofillText(catalogProduct?.weight || rawJson.weightOrVolume, 60);
+      const resolvedPackaging = cleanAutofillText(catalogProduct?.packagingDetails || rawJson.packagingType, 240);
+      const resolvedUnit = cleanAutofillText(rawJson.unit || catalogProduct?.unit, 24) || (identified ? 'Piece' : '');
+      // Strictly never invent barcode: only allow verified barcode supplied by user/catalog
+      const resolvedBarcode = catalogProduct?.barcode || cleanedBarcodeInput || '';
+      const resolvedManufacturer = cleanAutofillText(catalogProduct?.manufacturer || rawJson.manufacturer, 120);
+      const resolvedCountry = cleanAutofillText(catalogProduct?.countryOfOrigin || rawJson.countryOfOrigin, 80);
+
+      const hsnDigits = typeof rawJson.hsnCode === 'string' ? rawJson.hsnCode.replace(/[^0-9]/g, '').slice(0, 8) : '';
+      const resolvedHsn = hsnDigits.length >= 4 ? hsnDigits : '';
+      const validGsts = new Set(['0', '5', '12', '18', '28']);
+      const rawGst = typeof rawJson.gstPercent === 'string' ? rawJson.gstPercent.trim() : '';
+      const resolvedGst = validGsts.has(rawGst) ? rawGst : '';
+
+      const features: string[] = [];
+      if (Array.isArray(rawJson.features)) {
+        const seen = new Set<string>();
+        for (const f of rawJson.features) {
+          const cf = cleanAutofillText(f, 140);
+          if (cf && !/(?:₹|rs\.?|inr|mrp)/i.test(cf) && !seen.has(cf.toLowerCase())) {
+            seen.add(cf.toLowerCase());
+            features.push(cf);
+            if (features.length >= 8) break;
+          }
+        }
+      }
+
+      const specs: Array<{ label: string; value: string; confirmed: boolean }> = [];
+      const seenSpec = new Set<string>();
+      const pushSpec = (label: string, value: string, confirmed = false) => {
+        const cl = cleanAutofillText(label, 50);
+        const cv = cleanAutofillText(value, 140);
+        if (!cl || !cv || /(?:₹|rs\.?|inr|mrp)/i.test(cv)) return;
+        const k = cl.toLowerCase();
+        if (seenSpec.has(k)) return;
+        seenSpec.add(k);
+        specs.push({ label: cl, value: cv, confirmed });
+      };
+      if (resolvedManufacturer) pushSpec('Manufacturer', resolvedManufacturer, Boolean(catalogProduct?.manufacturer));
+      if (resolvedCountry) pushSpec('Country of Origin', resolvedCountry, Boolean(catalogProduct?.countryOfOrigin));
+      if (resolvedWeight) pushSpec('Weight / Volume', resolvedWeight, Boolean(catalogProduct?.weight));
+      if (resolvedPackaging) pushSpec('Packaging Type', resolvedPackaging, Boolean(catalogProduct?.packagingDetails));
+      if (resolvedProductType) pushSpec('Product Type', resolvedProductType, false);
+      if (Array.isArray(rawJson.specifications)) {
+        for (const entry of rawJson.specifications) {
+          if (!entry || typeof entry !== 'object') continue;
+          const rec = entry as Record<string, unknown>;
+          pushSpec(String(rec.label || ''), String(rec.value || ''), false);
+          if (specs.length >= 16) break;
+        }
+      }
+
+      // Never invent MRP or Selling Price — return null so seller always confirms real pricing
+      const mrp: number | null = null;
+      const sellingPrice: number | null = null;
+
+      const notFoundFields: string[] = [];
+      if (!resolvedBrand) notFoundFields.push('Brand Name');
+      if (!resolvedCategory) notFoundFields.push('Category');
+      if (!resolvedSubcategory) notFoundFields.push('Subcategory');
+      if (!resolvedWeight) notFoundFields.push('Weight / Volume');
+      if (!resolvedPackaging) notFoundFields.push('Packaging Type');
+      if (!resolvedBarcode) notFoundFields.push('Barcode / EAN');
+      if (!resolvedManufacturer) notFoundFields.push('Manufacturer');
+      if (!resolvedCountry) notFoundFields.push('Country of Origin');
+      if (mrp === null) notFoundFields.push('MRP');
+      if (sellingPrice === null) notFoundFields.push(role === 'distributor' ? 'Wholesale Price' : 'Selling Price');
+      if (!resolvedHsn) notFoundFields.push('HSN Code');
+      if (!resolvedGst) notFoundFields.push('GST Rate');
+
+      const confirmSet = new Set<string>(notFoundFields);
+      confirmSet.add('Available Stock');
+      if (role === 'distributor') {
+        confirmSet.add('Wholesale Price');
+      } else {
+        confirmSet.add('Selling Price');
+      }
+
+      const validConf = new Set(['high', 'medium', 'low']);
+      const rawConf = typeof rawJson.confidence === 'string' ? rawJson.confidence.toLowerCase() : '';
+      const confidence: 'high' | 'medium' | 'low' =
+        !identified
+          ? 'low'
+          : validConf.has(rawConf)
+            ? (rawConf as 'high' | 'medium' | 'low')
+            : catalogProduct
+              ? 'high'
+              : 'medium';
+
+      const sourceLabel = catalogProduct
+        ? `${barcodeCatalogMatch?.source} + Gemini AI (${aiOutput.modelUsed})`
+        : `Gemini AI (${aiOutput.modelUsed})`;
+
+      res.json({
+        identified,
+        query: rawName,
+        productName: resolvedProductName,
+        brand: resolvedBrand,
+        category: resolvedCategory,
+        subcategory: resolvedSubcategory,
+        productType: resolvedProductType,
+        description: resolvedDescription,
+        weightOrVolume: resolvedWeight,
+        packagingType: resolvedPackaging,
+        mrp,
+        sellingPrice,
+        unit: resolvedUnit,
+        barcode: resolvedBarcode,
+        manufacturer: resolvedManufacturer,
+        countryOfOrigin: resolvedCountry,
+        hsnCode: resolvedHsn,
+        gstPercent: resolvedGst,
+        features,
+        specifications: specs,
+        imageUrl: catalogProduct?.imageUrl || '',
+        source: sourceLabel,
+        modelUsed: aiOutput.modelUsed,
+        confidence,
+        confidenceNote:
+          cleanAutofillText(rawJson.confidenceNote, 260) ||
+          (identified
+            ? 'Product details recognized. Please verify MRP, Selling Price, Barcode, Manufacturer, and Stock before saving.'
+            : 'No reliable match found for this product name. Please enter details manually.'),
+        fieldsRequiringConfirmation: Array.from(confirmSet).slice(0, 16),
+        notFoundFields,
+      });
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      console.error('[ai/autofill-product-by-name] error:', redactSensitiveText(errMsg));
+      if (errMsg.includes('RESOURCE_EXHAUSTED') || errMsg.includes('429')) {
+        res.status(429).json({
+          error: 'AI quota reached or busy right now. Please try again shortly or enter product details manually.',
+        });
+        return;
+      }
+      if (errMsg.includes('PERMISSION_DENIED') || errMsg.includes('API_KEY_INVALID')) {
+        res.status(403).json({
+          error: 'AI API key is invalid. Please check GEMINI_API_KEY in server configuration.',
+        });
+        return;
+      }
+      if (
+        errMsg.includes('GEMINI_AUTOFILL_TIMEOUT') ||
+        /timed out|timeout|DEADLINE_EXCEEDED|ETIMEDOUT|ContinuationInterruptedError|aborted/i.test(
+          errMsg
+        )
+      ) {
+        res.status(504).json({
+          error: 'Smart Auto-Fill timed out. Please try again or enter product details manually.',
+        });
+        return;
+      }
+      res.status(502).json({
+        error: 'Could not identify this product automatically right now. Please enter details manually.',
+      });
+    }
+  }));
 
   const RemoveBgEnhanceSchema = z.object({
     imageBase64: z.string().min(24).max(8_000_000),

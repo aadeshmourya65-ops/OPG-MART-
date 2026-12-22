@@ -5009,7 +5009,7 @@ export default function App() {
           className={
             role === 'distributor'
               ? 'sticky top-0 z-30 bg-gradient-to-r from-[#0D47A1] via-[#1565C0] to-[#1976D2] text-white border-b border-[#0D47A1]/25 px-4 h-14 flex items-center justify-between gap-3 shadow-sm'
-              : role === 'customer' && activeScreen === 'home'
+              : role === 'customer' && (activeScreen === 'home' || activeScreen === 'city-discovery')
                 ? 'hidden lg:flex sticky top-0 z-30 bg-white text-slate-900 border-b border-slate-200 px-4 h-14 items-center justify-between gap-2'
                 : 'sticky top-0 z-30 bg-[#1F00B5] lg:bg-white text-white lg:text-slate-900 border-b border-indigo-900/20 lg:border-slate-200 px-4 h-14 flex items-center justify-between gap-3 shadow-xs'
           }
@@ -5558,8 +5558,12 @@ export default function App() {
 
         {/* Scrollable Workspace Body */}
         <main
-          className={`flex-1 max-w-6xl w-full mx-auto px-3 sm:px-4 py-4 sm:py-5 pb-24 lg:pb-8 ${
-            role === 'customer' && activeScreen === 'home' ? 'bg-white lg:bg-transparent' : ''
+          className={`flex-1 w-full mx-auto ${
+            role === 'customer' && activeScreen === 'city-discovery'
+              ? 'max-w-7xl p-0 pb-[72px] lg:px-4 lg:py-4 lg:pb-6 bg-white lg:bg-transparent'
+              : `max-w-6xl px-3 sm:px-4 py-4 sm:py-5 pb-24 lg:pb-8 ${
+                  role === 'customer' && activeScreen === 'home' ? 'bg-white lg:bg-transparent' : ''
+                }`
           }`}
         >
           {activeConnectionIssue && (
@@ -5702,8 +5706,11 @@ export default function App() {
               customerProfile={customerProfile}
               shopsLoading={shopsLoading}
               initialCategoryId={selectedDiscoveryCategoryId}
+              cartCount={cart.length}
+              onOpenCart={() => navigate(cart.length > 0 ? 'confirm-order' : 'orders-list')}
               onOpenRetailerShop={handleOpenDirectoryShop}
               onOpenNearby15Km={() => navigate('nearby-shops')}
+              onSelectProduct={(product, shop) => setSmartSearchProduct({ product, shop })}
             />
           )}
 

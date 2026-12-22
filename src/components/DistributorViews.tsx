@@ -121,11 +121,13 @@ import { UserPortrait } from './Illustrations';
 import { CroppedPhotoResult, ProfilePhotoCropModal } from './ProfilePhotoCropModal';
 import { LiveBarcodeScanner } from './LiveBarcodeScanner';
 import {
+  autofillProductByNameWithAi,
   batchEnhanceProductPhotos,
   lookupBarcodeCatalog,
   removeBackgroundAndEnhanceViaServer,
   type BarcodeCatalogLookupResult,
   type EnhancedBgPhotoResult,
+  type SmartNameAutofillResult,
 } from '../utils/aiProductScan';
 import {
   generateCustomSkuCode,
@@ -2676,6 +2678,16 @@ export const DistributorCatalogView: React.FC<DistributorCatalogViewProps> = ({
   const [distBarcodeResult, setDistBarcodeResult] =
     useState<BarcodeCatalogLookupResult | null>(null);
   const [distBarcodeError, setDistBarcodeError] = useState('');
+  const [distAiLoading, setDistAiLoading] = useState(false);
+  const [distAiError, setDistAiError] = useState('');
+  const [distAiResult, setDistAiResult] = useState<SmartNameAutofillResult | null>(null);
+  const [distSubcategory, setDistSubcategory] = useState('');
+  const [distProductType, setDistProductType] = useState('');
+  const [distWeight, setDistWeight] = useState('');
+  const [distPackaging, setDistPackaging] = useState('');
+  const [distManufacturer, setDistManufacturer] = useState('');
+  const [distCountry, setDistCountry] = useState('');
+  const [distMrp, setDistMrp] = useState('');
   const manualGstSelectedRef = useRef(false);
   const photoUrlsToRevokeRef = useRef<string[]>([]);
 
@@ -2795,6 +2807,15 @@ export const DistributorCatalogView: React.FC<DistributorCatalogViewProps> = ({
     setDistBarcodeFormat('');
     setDistBarcodeResult(null);
     setDistBarcodeError('');
+    setDistAiError('');
+    setDistAiResult(null);
+    setDistSubcategory('');
+    setDistProductType('');
+    setDistWeight('');
+    setDistPackaging('');
+    setDistManufacturer('');
+    setDistCountry('');
+    setDistMrp('');
     manualGstSelectedRef.current = false;
     clearStableDraftId(distProdIdScope);
     draftProdIdRef.current = getOrCreateStableDraftId(
@@ -2841,6 +2862,15 @@ export const DistributorCatalogView: React.FC<DistributorCatalogViewProps> = ({
     );
     setActivePhotoIdx(0);
     setListed(p.listed);
+    setDistAiResult(null);
+    setDistAiError('');
+    setDistSubcategory('');
+    setDistProductType('');
+    setDistWeight('');
+    setDistPackaging('');
+    setDistManufacturer('');
+    setDistCountry('');
+    setDistMrp('');
     manualGstSelectedRef.current = true;
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -3066,6 +3096,21 @@ export const DistributorCatalogView: React.FC<DistributorCatalogViewProps> = ({
         if (res.product.description && !description.trim()) {
           setDescription(res.product.description.slice(0, 400));
         }
+        if (res.product.subcategory && !distSubcategory.trim()) {
+          setDistSubcategory(res.product.subcategory.slice(0, 80));
+        }
+        if (res.product.weight && !distWeight.trim()) {
+          setDistWeight(res.product.weight.slice(0, 60));
+        }
+        if (res.product.packagingDetails && !distPackaging.trim()) {
+          setDistPackaging(res.product.packagingDetails.slice(0, 240));
+        }
+        if (res.product.manufacturer && !distManufacturer.trim()) {
+          setDistManufacturer(res.product.manufacturer.slice(0, 120));
+        }
+        if (res.product.countryOfOrigin && !distCountry.trim()) {
+          setDistCountry(res.product.countryOfOrigin.slice(0, 80));
+        }
         if (res.product.imageUrl && draftPhotos.length === 0) {
           setDraftPhotos([
             {
@@ -3094,6 +3139,79 @@ export const DistributorCatalogView: React.FC<DistributorCatalogViewProps> = ({
       );
     } finally {
       setDistBarcodeLookingUp(false);
+    }
+  };
+
+  const handleDistributorAutofillByName = async () => {
+    const query = name.trim();
+    if (query.length < 2) {
+      setDistAiError(
+        isHi
+          ? 'कृपया पहले थोक उत्पाद का नाम (कम से कम 2 अक्षर) दर्ज करें।'
+          : 'Please enter a wholesale product name (at least 2 characters) first.'
+      );
+      return;
+    }
+
+    setDistAiLoading(true);
+    setDistAiError('');
+    setDistAiResult(null);
+    try {
+      const catObj = SHOP_CATEGORIES.find((c) => c.id === categoryId);
+      const res = await autofillProductByNameWithAi({
+        productName: query,
+        barcode: distBarcode.trim() || undefined,
+        categoryHint: catObj?.displayValue || categoryId,
+        role: 'distributor',
+      });
+      setDistAiResult(res);
+
+      if (res.identified) {
+        if (res.productName) setName(res.productName.slice(0, 120));
+        if (res.brand && !brand.trim()) setBrand(res.brand.slice(0, 80));
+        if (res.category) {
+          const matchedCat = resolveCategoryIdFromShopType(res.category);
+          if (matchedCat && availableCategories.some((c) => c.id === matchedCat)) {
+            setCategoryId(matchedCat);
+          }
+        }
+        if (res.subcategory && !distSubcategory.trim()) setDistSubcategory(res.subcategory);
+        if (res.productType && !distProductType.trim()) setDistProductType(res.productType);
+        if (res.weightOrVolume && !distWeight.trim()) setDistWeight(res.weightOrVolume);
+        if (res.packagingType && !distPackaging.trim()) setDistPackaging(res.packagingType);
+        if (res.manufacturer && !distManufacturer.trim()) setDistManufacturer(res.manufacturer);
+        if (res.countryOfOrigin && !distCountry.trim()) setDistCountry(res.countryOfOrigin);
+        if (res.mrp !== null && res.mrp > 0 && !distMrp.trim()) setDistMrp(String(res.mrp));
+        if (res.unit && !unit.trim()) setUnit(res.unit.slice(0, 24));
+        if (res.barcode && !distBarcode.trim()) setDistBarcode(res.barcode.slice(0, 64));
+        if (res.description && !description.trim()) setDescription(res.description.slice(0, 650));
+        if (!manualGstSelectedRef.current) {
+          if (res.hsnCode) setHsnCode(res.hsnCode.slice(0, 16));
+          if (res.gstPercent) setGstPercent(res.gstPercent);
+        }
+        // Only attach verified catalog photo when distributor hasn't uploaded an original photo
+        if (res.imageUrl && draftPhotos.length === 0) {
+          setDraftPhotos([
+            {
+              id: `dist-ai-${Date.now()}`,
+              originalUrl: res.imageUrl,
+              existingUrl: res.imageUrl,
+              bgChoice: 'original',
+              bgStatus: 'idle',
+            },
+          ]);
+        }
+      }
+    } catch (err) {
+      setDistAiError(
+        err instanceof Error
+          ? err.message
+          : isHi
+            ? 'AI Auto Fill अभी विफल रहा। कृपया विवरण हाथ से भरें।'
+            : 'AI Auto Fill failed right now. Please enter details manually.'
+      );
+    } finally {
+      setDistAiLoading(false);
     }
   };
 
@@ -3217,7 +3335,34 @@ export const DistributorCatalogView: React.FC<DistributorCatalogViewProps> = ({
         hsnCode: hsnCode.trim() ? hsnCode.trim().slice(0, 16) : undefined,
         stock: Math.max(0, Number(stock) || 0),
         gstPercent: pricing.gstPercent,
-        description: description.trim(),
+        // Keep distributor Firestore doc strictly within firestore.rules hasOnly([...]) allowed keys
+        description: (() => {
+          const base = description.trim();
+          const extras = [
+            distSubcategory.trim() && !base.includes(distSubcategory.trim())
+              ? `Subcategory: ${distSubcategory.trim()}`
+              : '',
+            distProductType.trim() && !base.includes(distProductType.trim())
+              ? `Type: ${distProductType.trim()}`
+              : '',
+            distWeight.trim() && !base.includes(distWeight.trim())
+              ? `Weight/Volume: ${distWeight.trim()}`
+              : '',
+            distPackaging.trim() && !base.includes(distPackaging.trim())
+              ? `Packaging: ${distPackaging.trim()}`
+              : '',
+            distManufacturer.trim() && !base.includes(distManufacturer.trim())
+              ? `Manufacturer: ${distManufacturer.trim()}`
+              : '',
+            distCountry.trim() && !base.includes(distCountry.trim())
+              ? `Origin: ${distCountry.trim()}`
+              : '',
+            distMrp.trim() && Number(distMrp) > 0 && !base.includes(`MRP:`)
+              ? `MRP: ₹${Number(distMrp)}`
+              : '',
+          ].filter(Boolean);
+          return [base, extras.join(' · ')].filter(Boolean).join('\n').slice(0, 1000);
+        })(),
         photoUrl: resolvedPhotoUrl,
         photoUrls: resolvedPhotoUrls,
         bgMode: draftPhotos.length > 0 ? firstChoice : undefined,
@@ -3369,22 +3514,154 @@ export const DistributorCatalogView: React.FC<DistributorCatalogViewProps> = ({
               className="mt-1 w-full px-3 py-2.5 rounded-xl border border-[#CFE2FF] bg-[#F7FAFF] focus:bg-white focus:border-[#1565C0] text-sm font-semibold text-[#172B4D] outline-none"
             />
           </label>
-          <label className="block sm:col-span-2">
-            <span className="text-xs font-bold text-[#172B4D]">
+          <div className="sm:col-span-2 space-y-2">
+            <label htmlFor="opm-distributor-product-name" className="text-xs font-bold text-[#172B4D] block">
               {isHi ? 'थोक उत्पाद का नाम *' : 'Wholesale Product Name *'}
-            </span>
-            <input
-              type="text"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder={
-                isHi
-                  ? 'उदा. अल्ट्राटेक ओपीसी 43 ग्रेड सीमेंट (50 किग्रा बोरी)'
-                  : 'e.g. UltraTech OPC 43 Grade Cement (50kg Bag)'
-              }
-              className="mt-1 w-full px-3 py-2.5 rounded-xl border border-[#CFE2FF] bg-[#F7FAFF] focus:bg-white focus:border-[#1565C0] text-sm font-semibold text-[#172B4D] outline-none"
-            />
-          </label>
+            </label>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                id="opm-distributor-product-name"
+                type="text"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder={
+                  isHi
+                    ? 'उदा. अमूल ताज़ा दूध 1 लीटर / UltraTech Cement 50kg'
+                    : 'e.g. Amul Taaza Milk 1 Litre / UltraTech OPC 43 Grade Cement'
+                }
+                className="flex-1 px-3 py-2.5 rounded-xl border border-[#CFE2FF] bg-[#F7FAFF] focus:bg-white focus:border-[#1565C0] text-sm font-semibold text-[#172B4D] outline-none"
+              />
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={distAiLoading || saving || name.trim().length < 2}
+                  onClick={() => void handleDistributorAutofillByName()}
+                  className="min-h-[42px] px-4 rounded-xl bg-[#1565C0] hover:bg-[#0D47A1] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  {distAiLoading ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-3.5 h-3.5" />
+                  )}
+                  <span>{isHi ? 'AI Auto Fill' : 'AI Auto Fill'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={distAiLoading || saving}
+                  onClick={() => setShowBarcodeScanner(true)}
+                  className="min-h-[42px] px-3 rounded-xl bg-[#EAF3FF] hover:bg-[#DCEBFF] border border-[#CFE2FF] text-[#1565C0] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <Barcode className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">{isHi ? 'स्कैन करें' : 'Scan Barcode'}</span>
+                </button>
+              </div>
+            </div>
+
+            {distAiLoading && (
+              <p className="text-[11px] font-semibold text-[#1565C0] flex items-center gap-1.5">
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                <span>
+                  {isHi
+                    ? 'AI उत्पाद पहचानकर जानकारी भर रहा है (हिंदी / अंग्रेज़ी)...'
+                    : 'AI is identifying product details and filling available fields...'}
+                </span>
+              </p>
+            )}
+
+            {distAiError && !distAiLoading && (
+              <div className="rounded-xl p-2.5 bg-amber-50 border border-amber-200 text-amber-900 text-xs font-semibold">
+                {distAiError}
+              </div>
+            )}
+
+            {distAiResult && !distAiLoading && (
+              <div
+                className={`rounded-2xl p-3 text-xs border space-y-2 ${
+                  distAiResult.identified
+                    ? 'bg-emerald-50/70 border-emerald-200 text-emerald-950'
+                    : 'bg-amber-50 border-amber-200 text-amber-950'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-1.5 font-bold">
+                  <span className="flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5 text-[#1565C0]" />
+                    {distAiResult.identified
+                      ? isHi
+                        ? 'उत्पाद मिल गया — नीचे विवरण जाँचकर सहेजें'
+                        : 'Product Found — Review & Edit Before Saving'
+                      : isHi
+                        ? 'उत्पाद नहीं मिला — कृपया हाथ से जानकारी भरें'
+                        : 'Product Not Found — Enter Details Manually'}
+                  </span>
+                  <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-700">
+                    {distAiResult.source}
+                  </span>
+                </div>
+                {distAiResult.confidenceNote && (
+                  <p className="text-[11px] opacity-90">{distAiResult.confidenceNote}</p>
+                )}
+                {distAiResult.notFoundFields.length > 0 && (
+                  <p className="text-[11px] font-semibold text-amber-900">
+                    {isHi ? 'नहीं मिला (स्वयं भरें / सत्यापित करें):' : 'Not Found (manual verification required):'}{' '}
+                    {distAiResult.notFoundFields.join(', ')}
+                  </p>
+                )}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 pt-1">
+                  <input
+                    type="text"
+                    value={distSubcategory}
+                    onChange={(e) => setDistSubcategory(e.target.value)}
+                    placeholder={isHi ? 'सब-कैटेगरी' : 'Subcategory'}
+                    className="px-2.5 py-2 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-900 outline-none focus:border-[#1565C0]"
+                  />
+                  <input
+                    type="text"
+                    value={distProductType}
+                    onChange={(e) => setDistProductType(e.target.value)}
+                    placeholder={isHi ? 'उत्पाद प्रकार (Product Type)' : 'Product Type'}
+                    className="px-2.5 py-2 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-900 outline-none focus:border-[#1565C0]"
+                  />
+                  <input
+                    type="text"
+                    value={distWeight}
+                    onChange={(e) => setDistWeight(e.target.value)}
+                    placeholder={isHi ? 'वज़न / मात्रा (Weight/Volume)' : 'Weight / Volume'}
+                    className="px-2.5 py-2 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-900 outline-none focus:border-[#1565C0]"
+                  />
+                  <input
+                    type="text"
+                    value={distPackaging}
+                    onChange={(e) => setDistPackaging(e.target.value)}
+                    placeholder={isHi ? 'पैकेजिंग प्रकार (Packaging)' : 'Packaging Type'}
+                    className="px-2.5 py-2 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-900 outline-none focus:border-[#1565C0]"
+                  />
+                  <input
+                    type="text"
+                    value={distManufacturer}
+                    onChange={(e) => setDistManufacturer(e.target.value)}
+                    placeholder={isHi ? 'निर्माता (Manufacturer)' : 'Manufacturer'}
+                    className="px-2.5 py-2 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-900 outline-none focus:border-[#1565C0]"
+                  />
+                  <input
+                    type="text"
+                    value={distCountry}
+                    onChange={(e) => setDistCountry(e.target.value)}
+                    placeholder={isHi ? 'निर्माण देश (Country of Origin)' : 'Country of Origin'}
+                    className="px-2.5 py-2 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-900 outline-none focus:border-[#1565C0]"
+                  />
+                  <input
+                    type="number"
+                    min={0}
+                    step="any"
+                    value={distMrp}
+                    onChange={(e) => setDistMrp(e.target.value)}
+                    placeholder={isHi ? 'MRP (₹ — स्वयं जाँचें)' : 'MRP (₹ — verify manually)'}
+                    className="px-2.5 py-2 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-900 outline-none focus:border-[#1565C0]"
+                  />
+                </div>
+              </div>
+            )}
+          </div>
           <label className="block">
             <span className="text-xs font-bold text-[#172B4D]">
               {isHi ? 'बारकोड (वैकल्पिक)' : 'Barcode (Optional)'}

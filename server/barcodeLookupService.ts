@@ -23,6 +23,8 @@ export interface BarcodeLookupProduct {
   additionalInfo: string;
   description: string;
   features: string[];
+  manufacturer?: string;
+  countryOfOrigin?: string;
   imageUrl?: string;
 }
 
@@ -246,7 +248,7 @@ async function queryOpenFactsHost(
   barcode: string,
   shopHint?: string
 ): Promise<{ source: string; product: BarcodeLookupProduct } | null> {
-  const url = `https://${host}/api/v2/product/${encodeURIComponent(barcode)}.json?fields=product_name,product_name_en,brands,categories,categories_tags,quantity,packaging,generic_name,ingredients_text,image_front_url,image_url,code`;
+  const url = `https://${host}/api/v2/product/${encodeURIComponent(barcode)}.json?fields=product_name,product_name_en,brands,categories,categories_tags,quantity,packaging,generic_name,ingredients_text,manufacturing_places,origins,countries,image_front_url,image_url,code`;
   const json = await fetchJsonWithTimeout(url, 4500);
   if (!json || Number(json.status) !== 1 || !json.product || typeof json.product !== 'object') {
     return null;
@@ -293,6 +295,12 @@ async function queryOpenFactsHost(
   const mappedCat = mapOpenFactsCategory(rawCats, shopHint);
   const unit = inferUnitFromQuantityString(quantity);
   const imageUrl = sanitizeImageHttpUrl(p.image_front_url || p.image_url);
+  const manufacturer = String(p.manufacturing_places || '').replace(/en:/gi, '').split(',')[0]?.trim().slice(0, 120) || '';
+  const countryOfOrigin = String(p.origins || p.countries || '')
+    .replace(/en:/gi, '')
+    .split(',')[0]
+    ?.trim()
+    .slice(0, 80) || '';
 
   return {
     source: sourceLabel,
@@ -318,6 +326,8 @@ async function queryOpenFactsHost(
       additionalInfo: `Barcode (${barcode}) matched via ${sourceLabel}. Please verify MRP, Selling Price & Stock before publishing.`,
       description: descriptionParts.join('. ').slice(0, 950) || `${name}${brand ? ` by ${brand}` : ''}`,
       features,
+      ...(manufacturer ? { manufacturer } : {}),
+      ...(countryOfOrigin ? { countryOfOrigin } : {}),
       imageUrl,
     },
   };
