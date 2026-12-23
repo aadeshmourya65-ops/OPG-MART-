@@ -157,15 +157,23 @@ self.addEventListener('activate', function (event) {
       }
 
       const accept = String(req.headers.accept || '');
-      if (
+      const forceNoStore =
         accept.includes('text/html') ||
         req.path === '/' ||
         req.path === '/index.html' ||
         req.path.startsWith('/src/') ||
         req.path.startsWith('/node_modules/.vite/') ||
-        req.path.startsWith('/@')
-      ) {
-        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+        req.path.startsWith('/@');
+      if (forceNoStore) {
+        const noStoreVal = 'no-store, no-cache, must-revalidate';
+        res.setHeader('Cache-Control', noStoreVal);
+        const origSetHeader = res.setHeader.bind(res);
+        res.setHeader = ((name: string, value: number | string | readonly string[]) => {
+          if (String(name).toLowerCase() === 'cache-control') {
+            return origSetHeader(name, noStoreVal);
+          }
+          return origSetHeader(name, value);
+        }) as typeof res.setHeader;
       }
       const vite = viteInstance ?? (await viteReady);
       if (!vite) {

@@ -24,7 +24,9 @@ export type AppScreen =
   | 'distributor-catalog'
   | 'distributor-orders'
   | 'distributor-profile'
-  | 'retailer-distributors';
+  | 'retailer-distributors'
+  | 'role-select'
+  | 'access-denied';
 
 export const DEFAULT_BUILDING_CATEGORIES = [
   'Cement',
@@ -312,7 +314,37 @@ export interface AppNotification {
   body: string;
   type: 'new_order' | 'status_update' | 'payment' | 'kyc' | 'complaint' | 'registration' | 'subscription' | 'test_push';
   read: boolean;
+  imageUrl?: string;
+  productName?: string;
+  productQty?: string;
+  productPrice?: number;
+  totalAmount?: number;
+  senderName?: string;
+  orderType?: 'customer_to_retailer' | 'retailer_to_distributor';
   createdAtLabel?: string;
+}
+
+export interface NotificationDeliveryLog {
+  id: string;
+  timestamp: string;
+  orderId?: string;
+  orderType?: 'customer_to_retailer' | 'retailer_to_distributor';
+  type: string;
+  senderUid?: string;
+  senderName?: string;
+  recipientUid: string;
+  recipientRole: UserRole;
+  productName?: string;
+  productQty?: string;
+  productPrice?: number;
+  totalAmount?: number;
+  hasImage: boolean;
+  attempted: number;
+  successCount: number;
+  failureCount: number;
+  status: 'sent' | 'partial' | 'failed' | 'deduplicated' | 'no_tokens' | 'iam_denied';
+  errorSummary?: string;
+  runtime?: string;
 }
 
 export interface WalletTransaction {

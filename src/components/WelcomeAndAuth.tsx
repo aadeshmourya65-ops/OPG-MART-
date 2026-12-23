@@ -674,6 +674,7 @@ export const EmailPasswordWidget: React.FC<EmailPasswordWidgetProps> = ({ onSucc
 
 interface WelcomeScreenProps {
   adminEmail?: string;
+  isAuthorizedAdmin?: boolean;
   currentAuthEmail?: string | null;
   currentAuthPhone?: string | null;
   currentAuthVerified?: boolean;
@@ -690,6 +691,7 @@ interface WelcomeScreenProps {
 
 export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
   adminEmail = 'aadeshmourya65@gmail.com',
+  isAuthorizedAdmin = false,
   currentAuthEmail,
   currentAuthPhone,
   currentAuthVerified = false,
@@ -1185,7 +1187,13 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
                 {t('nav.adminConsole')}
               </h1>
               <p className="text-xs text-slate-600 font-medium leading-snug mt-0.5">
-                {isHi ? `प्रशासक खाता: ${adminEmail}` : `Verified Admin: ${adminEmail}`}
+                {isAuthorizedAdmin
+                  ? isHi
+                    ? `प्रशासक खाता: ${adminEmail}`
+                    : `Verified Admin: ${adminEmail}`
+                  : isHi
+                    ? 'केवल अधिकृत स्वामी / प्रशासक खाते के लिए'
+                    : 'Authorized Owner / Admin account only'}
               </p>
             </div>
           </div>
@@ -1222,8 +1230,8 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
               <div className="p-3 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-center justify-between gap-2">
                 <span>
                   {isHi
-                    ? `वर्तमान लॉगिन ${currentAuthEmail} है। प्रशासक के लिए ${adminEmail} आवश्यक है।`
-                    : `Signed in as ${currentAuthEmail}. Admin requires ${adminEmail}.`}
+                    ? `वर्तमान लॉगिन ${currentAuthEmail} है। प्रशासक डैशबोर्ड के लिए अधिकृत स्वामी खाते से लॉगिन करें।`
+                    : `Signed in as ${currentAuthEmail}. Sign in with the authorized Owner account for Admin access.`}
                 </span>
                 {onSignOutSession && (
                   <button
@@ -1255,13 +1263,13 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
                   {authLoading
                     ? t('auth.signingIn')
                     : isHi
-                      ? `गूगल द्वारा प्रशासक लॉगिन (${adminEmail})`
-                      : `Google Sign-In as Admin (${adminEmail})`}
+                      ? 'गूगल द्वारा प्रशासक लॉगिन'
+                      : 'Google Sign-In as Admin'}
                 </span>
               </button>
 
               <EmailPasswordWidget
-                defaultEmail={adminEmail}
+                defaultEmail={isAuthorizedAdmin ? adminEmail : ''}
                 onSuccess={() => runRoleAuth('admin')}
               />
             </div>
@@ -1435,7 +1443,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
           )}
         </div>
 
-        {/* 6 & 7. Only Two Large Login Selection Buttons (No stacked login forms on selection page) */}
+        {/* 6 & 7. Only Three Separate Login Selection Buttons (Customer, Retailer, Distributor) */}
         <div className="mt-4 sm:mt-6 w-full max-w-md space-y-3 pb-2">
           {hasPendingSharedLink && (
             <div className="px-3.5 py-2.5 rounded-2xl bg-indigo-50 border border-indigo-200 text-xs text-[#1E3A8A] font-semibold">
@@ -1510,6 +1518,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
             <span className="whitespace-nowrap">{t('welcome.distributorLogin')}</span>
           </button>
 
+          {/* Admin Console portal entry (strictly verified owner-only after sign-in) */}
           <div className="pt-1 flex justify-center">
             <button
               type="button"

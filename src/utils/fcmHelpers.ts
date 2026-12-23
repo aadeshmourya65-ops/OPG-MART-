@@ -220,3 +220,72 @@ export function resolveRoleTokenTargets(
   return Array.from(dedupByToken.values());
 }
 
+/**
+ * Allows HTTPS/HTTP URLs and compact compressed data:image thumbnails (<= 65000 chars)
+ * for storing on Firestore in-app notification docs.
+ */
+export function sanitizeNotificationImageUrl(raw?: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 65000) return undefined;
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (/^data:image\/(?:jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
+    return trimmed;
+  }
+  return undefined;
+}
+
+/**
+ * Strict HTTPS-only URL sanitizer (<= 1500 chars) for FCM/OS push payloads
+ * so pushes only carry secure HTTPS image URLs and never exceed FCM's 4 KB payload limit.
+ */
+export function sanitizePushImageUrl(raw?: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 1500) return undefined;
+  if (/^https:\/\//i.test(trimmed)) return trimmed;
+  return undefined;
+}
+
+export function isTransientFcmErrorCode(codeOrMsg?: string): boolean {
+  const s = String(codeOrMsg || '').toLowerCase();
+  return (
+    s.includes('server-unavailable') ||
+    s.includes('unavailable') ||
+    s.includes('internal-error') ||
+    s.includes('quota-exceeded') ||
+    s.includes('message-rate-exceeded') ||
+    s.includes('timeout') ||
+    s.includes('econnreset')
+  );
+}
+
+export function formatRichOrderNotificationBody(params: {
+  orderType: 'customer_to_retailer' | 'retailer_to_distributor';
+  senderName: string;
+  productName?: string;
+  productQty?: string;
+  productPrice?: number;
+  totalAmount?: number;
+  extra?: string;
+}): string {
+  const typeTag =
+    params.orderType === 'retailer_to_distributor' ? 'Supply Order' : 'Customer Order';
+  const parts: string[] = [`${typeTag} from ${params.senderName || 'Buyer'}`];
+  if (params.productName) {
+    const qtyPart = params.productQty ? ` × ${params.productQty}` : '';
+    const pricePart =
+      typeof params.productPrice === 'number' && params.productPrice > 0
+        ? ` @ ₹${Number(params.productPrice).toLocaleString('en-IN')}`
+        : '';
+    parts.push(`${params.productName}${qtyPart}${pricePart}`);
+  }
+  if (typeof params.totalAmount === 'number' && params.totalAmount > 0) {
+    parts.push(`Total: ₹${Number(params.totalAmount).toLocaleString('en-IN')}`);
+  }
+  if (params.extra) {
+    parts.push(params.extra);
+  }
+  return parts.join(' · ').slice(0, 295);
+}
+

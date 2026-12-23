@@ -60,16 +60,45 @@ async function fetchActiveTokensByUidOrAdmin({ recipientUid, role }) {
   return docs;
 }
 
-async function sendRolePush({ recipientUid, role, title, body, orderId, shopId, type }) {
+function isTransientFcmError(codeOrMsg) {
+  const s = String(codeOrMsg || '').toLowerCase();
+  return (
+    s.includes('server-unavailable') ||
+    s.includes('unavailable') ||
+    s.includes('internal-error') ||
+    s.includes('quota-exceeded') ||
+    s.includes('message-rate-exceeded')
+  );
+}
+
+async function sendRolePush({
+  recipientUid,
+  role,
+  title,
+  body,
+  orderId,
+  shopId,
+  type,
+  imageUrl,
+  orderType,
+  senderName,
+  productName,
+  productQty,
+  productPrice,
+  totalAmount,
+}) {
   if (!recipientUid && role !== 'admin') return;
   const targets = await fetchActiveTokensByUidOrAdmin({ recipientUid, role });
   if (targets.length === 0) return;
 
   const url = buildDeepLink({ orderId, type, role });
   const tag = orderId ? `opm-order-${orderId}-${type}` : `opm-mart-${type}`;
+  const rawImg = typeof imageUrl === 'string' ? imageUrl.trim() : '';
+  const safeImageUrl =
+    rawImg && /^https:\/\//i.test(rawImg) && rawImg.length <= 1500 ? rawImg : '';
 
-  const resp = await messaging.sendEachForMulticast({
-    tokens: targets.map((t) => t.token),
+  const buildMessage = (tokens) => ({
+    tokens,
     data: {
       title: String(title || 'OPM MART Alert').slice(0, 120),
       body: String(body || '').slice(0, 300),
@@ -79,6 +108,13 @@ async function sendRolePush({ recipientUid, role, title, body, orderId, shopId, 
       role: String(role || 'customer'),
       url,
       tag,
+      ...(safeImageUrl ? { imageUrl: safeImageUrl } : {}),
+      ...(orderType ? { orderType: String(orderType) } : {}),
+      ...(senderName ? { senderName: String(senderName).slice(0, 120) } : {}),
+      ...(productName ? { productName: String(productName).slice(0, 140) } : {}),
+      ...(productQty ? { productQty: String(productQty).slice(0, 60) } : {}),
+      ...(typeof productPrice === 'number' ? { productPrice: String(productPrice) } : {}),
+      ...(typeof totalAmount === 'number' ? { totalAmount: String(totalAmount) } : {}),
     },
     android: {
       priority: 'high',
@@ -89,6 +125,7 @@ async function sendRolePush({ recipientUid, role, title, body, orderId, shopId, 
         body: String(body || '').slice(0, 300),
         sound: 'default',
         tag,
+        ...(safeImageUrl ? { imageUrl: safeImageUrl } : {}),
       },
     },
     webpush: {
@@ -102,10 +139,36 @@ async function sendRolePush({ recipientUid, role, title, body, orderId, shopId, 
     },
   });
 
+  // Retry only transiently failed tokens (max 2 retries with backoff).
+  const responses = new Array(targets.length);
+  let pending = targets.map((_t, i) => i);
+  const backoffs = [0, 350, 850];
+  for (let attempt = 0; attempt < backoffs.length && pending.length > 0; attempt++) {
+    if (backoffs[attempt] > 0) {
+      await new Promise((r) => setTimeout(r, backoffs[attempt]));
+    }
+    const resp = await messaging.sendEachForMulticast(
+      buildMessage(pending.map((idx) => targets[idx].token))
+    );
+    const nextPending = [];
+    resp.responses.forEach((item, localIdx) => {
+      const origIdx = pending[localIdx];
+      responses[origIdx] = item;
+      if (
+        !item.success &&
+        attempt < backoffs.length - 1 &&
+        isTransientFcmError(`${item.error?.code || ''} ${item.error?.message || ''}`)
+      ) {
+        nextPending.push(origIdx);
+      }
+    });
+    pending = nextPending;
+  }
+
   // Automatically remove invalid/unregistered FCM tokens from Firestore
   const cleanupPromises = [];
-  resp.responses.forEach((item, idx) => {
-    if (!item.success && item.error) {
+  responses.forEach((item, idx) => {
+    if (item && !item.success && item.error) {
       const code = String(item.error.code || '').toLowerCase();
       if (
         code.includes('registration-token-not-registered') ||
@@ -129,7 +192,13 @@ exports.onOrderCreatedPush = onDocumentCreated(
     const order = event.data?.data();
     if (!order) return;
     const orderId = String(order.id || event.params.orderId);
-    const amountText = Number(order.totalAmount || 0).toLocaleString('en-IN');
+    const totalNum = Number(order.totalAmount || 0);
+    const amountText = totalNum.toLocaleString('en-IN');
+    const firstItem = Array.isArray(order.items) && order.items[0] ? order.items[0] : {};
+    const productName = String(firstItem.name || '');
+    const productQty = String(firstItem.quantityLabel || '');
+    const productPrice = Number(firstItem.finalAmount ?? firstItem.amount ?? 0);
+    const senderName = String(order.customerName || 'Customer');
 
     await Promise.all([
       sendRolePush({
@@ -138,8 +207,15 @@ exports.onOrderCreatedPush = onDocumentCreated(
         orderId,
         shopId: order.shopId,
         type: 'new_order',
-        title: `New Order ${orderId} Received!`,
-        body: `${order.customerName || 'Customer'} ordered ₹${amountText} · ${order.deliveryAddress || ''}`,
+        orderType: 'customer_to_retailer',
+        senderName,
+        productName,
+        productQty,
+        productPrice,
+        totalAmount: totalNum,
+        imageUrl: typeof firstItem.photoUrl === 'string' ? firstItem.photoUrl : undefined,
+        title: `New Customer Order ${orderId}`,
+        body: `Customer Order from ${senderName}${productName ? ` · ${productName}${productQty ? ` × ${productQty}` : ''}` : ''} · Total: ₹${amountText}`,
       }),
       sendRolePush({
         recipientUid: 'admin',
@@ -147,8 +223,14 @@ exports.onOrderCreatedPush = onDocumentCreated(
         orderId,
         shopId: order.shopId,
         type: 'new_order',
+        orderType: 'customer_to_retailer',
+        senderName,
+        productName,
+        productQty,
+        productPrice,
+        totalAmount: totalNum,
         title: `New Order ${orderId} Placed`,
-        body: `${order.shopName || 'Shop'} · ${order.customerName || 'Customer'} (₹${amountText})`,
+        body: `${order.shopName || 'Shop'} · ${senderName} (₹${amountText})`,
       }),
     ]);
   }
@@ -290,7 +372,13 @@ exports.onWholesaleOrderCreatedPush = onDocumentCreated(
     const order = event.data?.data();
     if (!order) return;
     const orderId = String(order.id || event.params.orderId);
-    const amountText = Number(order.totalAmount || 0).toLocaleString('en-IN');
+    const totalNum = Number(order.totalAmount || 0);
+    const amountText = totalNum.toLocaleString('en-IN');
+    const firstItem = Array.isArray(order.items) && order.items[0] ? order.items[0] : {};
+    const productName = String(firstItem.name || '');
+    const productQty = firstItem.quantity ? `${firstItem.quantity} ${firstItem.unit || ''}`.trim() : '';
+    const productPrice = Number(firstItem.finalPrice ?? firstItem.wholesalePrice ?? 0);
+    const senderName = String(order.shopName || 'Retailer');
 
     await Promise.all([
       sendRolePush({
@@ -299,8 +387,15 @@ exports.onWholesaleOrderCreatedPush = onDocumentCreated(
         orderId,
         shopId: order.shopId,
         type: 'new_order',
-        title: `New Wholesale Order ${orderId}`,
-        body: `${order.shopName || 'Retailer'} ordered ₹${amountText}`,
+        orderType: 'retailer_to_distributor',
+        senderName,
+        productName,
+        productQty,
+        productPrice,
+        totalAmount: totalNum,
+        imageUrl: typeof firstItem.photoUrl === 'string' ? firstItem.photoUrl : undefined,
+        title: `New Supply Order ${orderId}`,
+        body: `Supply Order from ${senderName}${productName ? ` · ${productName}${productQty ? ` × ${productQty}` : ''}` : ''} · Total: ₹${amountText}`,
       }),
       sendRolePush({
         recipientUid: 'admin',
@@ -308,8 +403,14 @@ exports.onWholesaleOrderCreatedPush = onDocumentCreated(
         orderId,
         shopId: order.shopId,
         type: 'new_order',
+        orderType: 'retailer_to_distributor',
+        senderName,
+        productName,
+        productQty,
+        productPrice,
+        totalAmount: totalNum,
         title: `New Wholesale Order ${orderId}`,
-        body: `${order.shopName || 'Retailer'} -> ${order.distributorCompanyName || 'Distributor'} (₹${amountText})`,
+        body: `${senderName} -> ${order.distributorCompanyName || 'Distributor'} (₹${amountText})`,
       }),
     ]);
   }

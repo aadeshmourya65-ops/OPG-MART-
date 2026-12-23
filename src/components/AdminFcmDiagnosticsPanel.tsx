@@ -27,6 +27,7 @@ import type {
   FcmClientDiagnostics,
   FcmPushDeliveryResult,
   FcmTokenRecord,
+  NotificationDeliveryLog,
   Order,
   UserRole,
 } from '../types/opm';
@@ -77,6 +78,26 @@ export const AdminFcmDiagnosticsPanel: React.FC<AdminFcmDiagnosticsPanelProps> =
   const [sendError, setSendError] = useState<string | null>(null);
   const [lastResult, setLastResult] = useState<FcmPushDeliveryResult | null>(null);
   const [localActionMsg, setLocalActionMsg] = useState<string | null>(null);
+  const [deliveryLogs, setDeliveryLogs] = useState<NotificationDeliveryLog[]>([]);
+  const [logsLoading, setLogsLoading] = useState(false);
+
+  const fetchDeliveryLogs = async () => {
+    setLogsLoading(true);
+    try {
+      const authHeaders = await getAuthHeader().catch(() => ({} as Record<string, string>));
+      const { res, data } = await fetchApiJson<{ ok: boolean; logs?: NotificationDeliveryLog[] }>(
+        '/api/admin/notifications/logs',
+        { headers: authHeaders, timeoutMs: 10000 }
+      );
+      if (res.ok && Array.isArray(data?.logs)) {
+        setDeliveryLogs(data.logs);
+      }
+    } catch {
+      // Keep previous logs if backend unreachable
+    } finally {
+      setLogsLoading(false);
+    }
+  };
 
   const roleCounts = useMemo(() => summarizeFcmTokensByRole(fcmTokens), [fcmTokens]);
 
@@ -122,6 +143,7 @@ export const AdminFcmDiagnosticsPanel: React.FC<AdminFcmDiagnosticsPanelProps> =
 
   useEffect(() => {
     void fetchServerDiagnostics();
+    void fetchDeliveryLogs();
   }, []);
 
   const targetTokens = useMemo(
@@ -600,6 +622,82 @@ export const AdminFcmDiagnosticsPanel: React.FC<AdminFcmDiagnosticsPanelProps> =
                 ))}
               </div>
             )}
+          </div>
+        )}
+      </div>
+
+      {/* Delivery Logs Section */}
+      <div className="bg-white border border-slate-200 rounded-3xl p-4 sm:p-5 shadow-xs space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="font-display font-extrabold text-sm sm:text-base text-slate-900">
+              {isHi ? 'पुश नोटिफिकेशन डिलीवरी लॉग' : 'Notification Delivery Logs'}
+            </h3>
+            <p className="text-[11px] text-slate-500">
+              {isHi
+                ? 'Customer→Retailer व Retailer→Distributor ऑर्डर अलर्ट की वास्तविक स्थिति।'
+                : 'Live backend delivery attempts for Customer→Retailer and Retailer→Distributor alerts.'}
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={logsLoading}
+            onClick={() => void fetchDeliveryLogs()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-800 cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${logsLoading ? 'animate-spin' : ''}`} />
+            <span>{isHi ? 'लॉग रिफ्रेश करें' : 'Refresh Logs'}</span>
+          </button>
+        </div>
+        {deliveryLogs.length === 0 ? (
+          <p className="text-xs text-slate-500 py-2">
+            {isHi ? 'अभी तक कोई डिलीवरी लॉग दर्ज नहीं हुआ है।' : 'No push delivery attempts logged on this server yet.'}
+          </p>
+        ) : (
+          <div className="max-h-72 overflow-auto divide-y divide-slate-100 text-xs">
+            {deliveryLogs.slice(0, 25).map((log) => (
+              <div key={log.id} className="py-2 flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="font-bold text-slate-900 truncate">
+                    {log.orderId || log.type}
+                    {log.orderType && (
+                      <span className="ml-1.5 text-[10px] font-semibold uppercase text-indigo-700">
+                        {log.orderType === 'retailer_to_distributor' ? 'R→D' : 'C→R'}
+                      </span>
+                    )}
+                    {log.hasImage && (
+                      <span className="ml-1.5 text-[10px] font-semibold text-emerald-700">
+                        • IMG
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-[11px] text-slate-500 truncate">
+                    {log.senderName || log.senderUid || 'System'} → {log.recipientRole.toUpperCase()}
+                    {log.productName ? ` · ${log.productName}` : ''}
+                    {log.productQty ? ` × ${log.productQty}` : ''}
+                    {typeof log.totalAmount === 'number' ? ` · ₹${log.totalAmount.toLocaleString('en-IN')}` : ''}
+                  </div>
+                </div>
+                <div className="text-right shrink-0">
+                  <span
+                    className={`font-extrabold uppercase text-[10px] ${
+                      log.status === 'sent'
+                        ? 'text-emerald-700'
+                        : log.status === 'partial' || log.status === 'deduplicated'
+                          ? 'text-amber-700'
+                          : 'text-rose-700'
+                    }`}
+                  >
+                    {log.status} ({log.successCount}/{log.attempted})
+                  </span>
+                  {log.errorSummary && (
+                    <div className="text-[10px] text-rose-600 max-w-[220px] truncate" title={log.errorSummary}>
+                      {log.errorSummary}
+                    </div>
+                  )}
+                </div>
+              </div>
+            ))}
           </div>
         )}
       </div>

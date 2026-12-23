@@ -1486,7 +1486,7 @@ export async function requestNotificationPermission(): Promise<NotificationPermi
 export function showBrowserNotification(
   title: string,
   body: string,
-  meta?: { orderId?: string; type?: string; role?: string; url?: string }
+  meta?: { orderId?: string; type?: string; role?: string; url?: string; imageUrl?: string }
 ) {
   if (typeof window === 'undefined' || !('Notification' in window)) return;
   if (Notification.permission !== 'granted') return;
@@ -1494,6 +1494,10 @@ export function showBrowserNotification(
   const tag = meta?.orderId
     ? `opm-order-${meta.orderId}-${meta.type || 'alert'}`
     : `opm-mart-${meta?.type || 'alert'}`;
+
+  const rawImg = typeof meta?.imageUrl === 'string' ? meta.imageUrl.trim() : '';
+  const safeImg =
+    rawImg && /^https:\/\//i.test(rawImg) && rawImg.length <= 1500 ? rawImg : '';
 
   const params = new URLSearchParams();
   if (meta?.orderId) params.set('open_order', meta.orderId);
@@ -1538,8 +1542,9 @@ export function showBrowserNotification(
         if (fcmReg && typeof fcmReg.showNotification === 'function') {
           await fcmReg.showNotification(title, {
             body,
-            icon: '/pwa-192x192.png',
+            icon: safeImg || '/pwa-192x192.png',
             badge: '/pwa-192x192.png',
+            ...(safeImg ? { image: safeImg } : {}),
             tag,
             renotify: true,
             vibrate: [220, 100, 220],
@@ -1556,7 +1561,12 @@ export function showBrowserNotification(
         // Fallback to window Notification constructor below
       }
       try {
-        const notif = new Notification(title, { body, icon: '/pwa-192x192.png', tag });
+        const notif = new Notification(title, {
+          body,
+          icon: safeImg || '/pwa-192x192.png',
+          ...(safeImg ? { image: safeImg } : {}),
+          tag,
+        } as NotificationOptions);
         notif.onclick = () => {
           notif.close();
           dispatchClientClick();

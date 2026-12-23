@@ -290,19 +290,32 @@ export async function dispatchOrderPushNotification(params: {
   orderId?: string;
   shopId?: string;
   targetUrl?: string;
+  imageUrl?: string;
+  orderType?: 'customer_to_retailer' | 'retailer_to_distributor';
+  senderName?: string;
+  productName?: string;
+  productQty?: string;
+  productPrice?: number;
+  totalAmount?: number;
   type: 'new_order' | 'status_update' | 'payment' | 'kyc' | 'complaint' | 'registration' | 'subscription' | 'test_push';
 }): Promise<FcmPushDeliveryResult | null> {
   if (!auth.currentUser || !params.recipientUid) return null;
   try {
     const authHeaders = await getAuthHeader();
     if (!authHeaders.Authorization) return null;
+    const safePushImg =
+      typeof params.imageUrl === 'string' &&
+      /^https:\/\//i.test(params.imageUrl.trim()) &&
+      params.imageUrl.trim().length <= 1500
+        ? params.imageUrl.trim()
+        : undefined;
     const { res, data } = await fetchApiJson<FcmPushDeliveryResult>('/api/notifications/send-push', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         ...authHeaders,
       },
-      timeoutMs: 10000,
+      timeoutMs: 12000,
       body: JSON.stringify({
         recipientUid: cleanId(params.recipientUid),
         recipientRole: params.recipientRole,
@@ -311,6 +324,19 @@ export async function dispatchOrderPushNotification(params: {
         orderId: params.orderId ? cleanId(params.orderId) : undefined,
         shopId: params.shopId ? cleanId(params.shopId) : undefined,
         targetUrl: params.targetUrl ? cleanString(params.targetUrl, 240) : undefined,
+        imageUrl: safePushImg,
+        orderType: params.orderType,
+        senderName: params.senderName ? cleanString(params.senderName, 120) : undefined,
+        productName: params.productName ? cleanString(params.productName, 140) : undefined,
+        productQty: params.productQty ? cleanString(params.productQty, 60) : undefined,
+        productPrice:
+          typeof params.productPrice === 'number' && Number.isFinite(params.productPrice) && params.productPrice >= 0
+            ? params.productPrice
+            : undefined,
+        totalAmount:
+          typeof params.totalAmount === 'number' && Number.isFinite(params.totalAmount) && params.totalAmount >= 0
+            ? params.totalAmount
+            : undefined,
         type: params.type,
       }),
     });

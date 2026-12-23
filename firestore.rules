@@ -530,7 +530,10 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'id', 'recipientUid', 'senderUid', 'orderId', 'shopId',
-          'title', 'body', 'type', 'read', 'createdAt', 'updatedAt'
+          'title', 'body', 'type', 'read',
+          'imageUrl', 'productName', 'productQty', 'productPrice',
+          'totalAmount', 'senderName', 'orderType',
+          'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && isValidId(data.recipientUid)
@@ -541,6 +544,13 @@ service cloud.firestore {
         && isNonEmptyString(data.body, 1, 300)
         && data.type in ['new_order', 'status_update', 'payment', 'kyc', 'complaint', 'registration', 'subscription', 'test_push']
         && data.read is bool
+        && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 65000))
+        && (!('productName' in data) || (data.productName is string && data.productName.size() <= 140))
+        && (!('productQty' in data) || (data.productQty is string && data.productQty.size() <= 60))
+        && (!('productPrice' in data) || (data.productPrice is number && data.productPrice >= 0))
+        && (!('totalAmount' in data) || (data.totalAmount is number && data.totalAmount >= 0))
+        && (!('senderName' in data) || (data.senderName is string && data.senderName.size() <= 120))
+        && (!('orderType' in data) || data.orderType in ['customer_to_retailer', 'retailer_to_distributor'])
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -745,9 +755,25 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           (
-            incoming().role in ['customer', 'retailer', 'distributor']
-            && (!('accountStatus' in incoming()) || incoming().accountStatus == 'active')
+            (!('accountStatus' in incoming()) || incoming().accountStatus == 'active')
             && !('adminNote' in incoming())
+            && (
+              incoming().role == 'customer'
+              || (
+                incoming().role == 'retailer'
+                && 'shopId' in incoming()
+                && isValidId(incoming().shopId)
+                && existsAfter(/databases/$(database)/documents/shops/$(incoming().shopId))
+                && getAfter(/databases/$(database)/documents/shops/$(incoming().shopId)).data.ownerUid == request.auth.uid
+              )
+              || (
+                incoming().role == 'distributor'
+                && 'distributorId' in incoming()
+                && isValidId(incoming().distributorId)
+                && existsAfter(/databases/$(database)/documents/distributors/$(incoming().distributorId))
+                && getAfter(/databases/$(database)/documents/distributors/$(incoming().distributorId)).data.ownerUid == request.auth.uid
+              )
+            )
           )
           || isAdmin()
         );
@@ -765,9 +791,28 @@ service cloud.firestore {
         && (
           (
             request.auth.uid == userId
-            && incoming().role in ['customer', 'retailer', 'distributor']
             && (!('role' in existing()) || existing().role != 'admin')
             && (!('accountStatus' in existing()) || existing().accountStatus == 'active')
+            && (
+              ('role' in existing() && incoming().role == existing().role)
+              || (!('role' in existing()) && incoming().role == 'customer')
+              || (
+                (!('role' in existing()) || existing().role == 'customer')
+                && incoming().role == 'retailer'
+                && 'shopId' in incoming()
+                && isValidId(incoming().shopId)
+                && existsAfter(/databases/$(database)/documents/shops/$(incoming().shopId))
+                && getAfter(/databases/$(database)/documents/shops/$(incoming().shopId)).data.ownerUid == request.auth.uid
+              )
+              || (
+                (!('role' in existing()) || existing().role == 'customer')
+                && incoming().role == 'distributor'
+                && 'distributorId' in incoming()
+                && isValidId(incoming().distributorId)
+                && existsAfter(/databases/$(database)/documents/distributors/$(incoming().distributorId))
+                && getAfter(/databases/$(database)/documents/distributors/$(incoming().distributorId)).data.ownerUid == request.auth.uid
+              )
+            )
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'uid', 'role', 'fullName', 'mobile', 'email', 'gender', 'dob',
               'address', 'state', 'district', 'tehsil', 'block', 'villageLocality', 'town',
@@ -1182,7 +1227,17 @@ service cloud.firestore {
         && exists(/databases/$(database)/documents/distributors/$(incoming().distributorId))
         && get(/databases/$(database)/documents/distributors/$(incoming().distributorId)).data.ownerUid == incoming().distributorOwnerUid
         && exists(/databases/$(database)/documents/shops/$(incoming().shopId))
-        && get(/databases/$(database)/documents/shops/$(incoming().shopId)).data.ownerUid == request.auth.uid;
+        && get(/databases/$(database)/documents/shops/$(incoming().shopId)).data.ownerUid == request.auth.uid
+        && (
+          ('kycStatus' in get(/databases/$(database)/documents/shops/$(incoming().shopId)).data
+            && get(/databases/$(database)/documents/shops/$(incoming().shopId)).data.kycStatus == 'verified')
+          || ('verified' in get(/databases/$(database)/documents/shops/$(incoming().shopId)).data
+            && get(/databases/$(database)/documents/shops/$(incoming().shopId)).data.verified == true)
+        )
+        && (!('kycStatus' in get(/databases/$(database)/documents/shops/$(incoming().shopId)).data)
+          || get(/databases/$(database)/documents/shops/$(incoming().shopId)).data.kycStatus != 'rejected')
+        && (!('accountStatus' in get(/databases/$(database)/documents/shops/$(incoming().shopId)).data)
+          || get(/databases/$(database)/documents/shops/$(incoming().shopId)).data.accountStatus == 'active');
 
       allow update: if isValidId(orderId)
         && isAuthenticatedUser()
@@ -1201,6 +1256,15 @@ service cloud.firestore {
             && (
               (
                 existing().distributorOwnerUid == request.auth.uid
+                && exists(/databases/$(database)/documents/distributors/$(existing().distributorId))
+                && (
+                  ('kycStatus' in get(/databases/$(database)/documents/distributors/$(existing().distributorId)).data
+                    && get(/databases/$(database)/documents/distributors/$(existing().distributorId)).data.kycStatus == 'verified')
+                  || ('verified' in get(/databases/$(database)/documents/distributors/$(existing().distributorId)).data
+                    && get(/databases/$(database)/documents/distributors/$(existing().distributorId)).data.verified == true)
+                )
+                && (!('kycStatus' in get(/databases/$(database)/documents/distributors/$(existing().distributorId)).data)
+                  || get(/databases/$(database)/documents/distributors/$(existing().distributorId)).data.kycStatus != 'rejected')
                 && incoming().diff(existing()).affectedKeys().hasOnly([
                   'status', 'timeline', 'dispatchNote', 'updatedAt'
                 ])
@@ -1271,6 +1335,13 @@ service cloud.firestore {
         );
 
       allow delete: if isValidId(notifId) && (isAdmin() || (isSignedIn() && existing().recipientUid == request.auth.uid));
+    }
+
+    // Backend Notification Delivery Logs (Admin SDK writes only, Admin reads only)
+    match /notificationLogs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isBootstrappedAdmin();
+      allow create, update, delete: if false;
     }
 
     // Projects (Owner-Scoped)
@@ -1417,7 +1488,15 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && incoming().lastRefreshedAt == request.time
-        && (incoming().role in ['customer', 'retailer', 'distributor'] || isAdmin());
+        && (
+          isAdmin()
+          || incoming().role == 'customer'
+          || (
+            incoming().role in ['retailer', 'distributor']
+            && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+            && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == incoming().role
+          )
+        );
 
       allow update: if isValidId(tokenId)
         && isAuthenticatedUser()
@@ -1431,7 +1510,14 @@ service cloud.firestore {
           isAdmin()
           || (
             existing().uid == request.auth.uid
-            && incoming().role in ['customer', 'retailer', 'distributor']
+            && (
+              incoming().role == 'customer'
+              || (
+                incoming().role in ['retailer', 'distributor']
+                && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+                && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == incoming().role
+              )
+            )
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'role', 'userName', 'email', 'token', 'platform', 'userAgent',
               'active', 'lastRefreshedAt', 'updatedAt', 'createdAt'

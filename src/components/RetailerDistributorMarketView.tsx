@@ -72,7 +72,10 @@ interface RetailerDistributorMarketViewProps {
   distributors: Distributor[];
   orders: WholesaleOrder[];
   highlightedOrderId?: string | null;
-  onPlaceWholesaleOrder: (order: WholesaleOrder) => Promise<void>;
+  onPlaceWholesaleOrder: (
+    order: WholesaleOrder,
+    notifMeta?: { imageUrl?: string; productName?: string }
+  ) => Promise<void>;
   onGoRegisterShop: () => void;
 }
 
@@ -470,9 +473,17 @@ export const RetailerDistributorMarketView: React.FC<RetailerDistributorMarketVi
       cartQtyByProdId,
     });
 
+    const firstItem = cartItems[0];
+    const firstProd = firstItem
+      ? distProducts.find((p) => p.id === firstItem.productId)
+      : undefined;
+    const firstPhoto = firstProd?.photoUrl || firstProd?.photoUrls?.[0] || '';
     setPlacing(true);
     try {
-      await onPlaceWholesaleOrder(order);
+      await onPlaceWholesaleOrder(order, {
+        imageUrl: firstPhoto || undefined,
+        productName: firstItem?.name || undefined,
+      });
       clearFormDraft(wsDraftKey);
       clearStableDraftId(wsOrderIdScope);
       setCartQtyByProdId({});

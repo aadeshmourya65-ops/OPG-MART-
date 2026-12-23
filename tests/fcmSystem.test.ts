@@ -9,10 +9,14 @@ import {
   buildPushDedupKey,
   buildPushNotificationTag,
   classifyMulticastResult,
+  formatRichOrderNotificationBody,
   isFcmPermissionOrCredentialError,
   isInvalidFcmTokenErrorCode,
+  isTransientFcmErrorCode,
   maskFcmToken,
   resolveRoleTokenTargets,
+  sanitizeNotificationImageUrl,
+  sanitizePushImageUrl,
   shouldSuppressDuplicatePush,
   summarizeFcmTokensByRole,
   type ServerTokenTargetInput,
@@ -316,3 +320,60 @@ test('backend, Cloud Functions, client service, and Admin panel use real FCM v1 
   assert.ok(!clientServiceCode.includes('`firestore:${notifId}`'), 'admin test push must not fake FCM messageId');
   assert.ok(adminPanelCode.includes('/api/admin/fcm/diagnostics'), 'admin panel must run real backend FCM probe');
 });
+
+test('notification image sanitizers enforce strict HTTPS for pushes, transient retries work, and Firestore rules cover metadata + logs', () => {
+  const httpsImg = 'https://firebasestorage.googleapis.com/v0/b/opg-marts/o/cement.jpg?alt=media';
+  const httpImg = 'http://example.com/cement.jpg';
+  const base64Img = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/';
+  assert.equal(sanitizeNotificationImageUrl(httpsImg), httpsImg);
+  assert.equal(sanitizeNotificationImageUrl(base64Img), base64Img);
+  assert.equal(sanitizeNotificationImageUrl('javascript:alert(1)'), undefined);
+  assert.equal(sanitizeNotificationImageUrl('data:text/html;base64,PHNjcmlwdD4='), undefined);
+
+  assert.equal(sanitizePushImageUrl(httpsImg), httpsImg);
+  assert.equal(sanitizePushImageUrl(httpImg), undefined, 'non-HTTPS URLs must be rejected for FCM push payloads');
+  assert.equal(sanitizePushImageUrl(base64Img), undefined, 'base64 blobs must not be sent in FCM push payloads');
+  assert.equal(sanitizePushImageUrl(`https://example.com/${'a'.repeat(1600)}.jpg`), undefined);
+
+  assert.equal(isTransientFcmErrorCode('messaging/server-unavailable'), true);
+  assert.equal(isTransientFcmErrorCode('messaging/internal-error'), true);
+  assert.equal(isTransientFcmErrorCode('messaging/registration-token-not-registered'), false);
+
+  const custBody = formatRichOrderNotificationBody({
+    orderType: 'customer_to_retailer',
+    senderName: 'Ramesh',
+    productName: 'UltraTech Cement',
+    productQty: '10 bags',
+    productPrice: 380,
+    totalAmount: 3800,
+  });
+  assert.match(custBody, /Customer Order from Ramesh/);
+  assert.match(custBody, /UltraTech Cement × 10 bags @ ₹380/);
+  assert.match(custBody, /Total: ₹3,800/);
+
+  const wsBody = formatRichOrderNotificationBody({
+    orderType: 'retailer_to_distributor',
+    senderName: 'Sharma Hardware',
+    productName: 'TMT Steel Bar',
+    productQty: '5 tons',
+    productPrice: 52000,
+    totalAmount: 260000,
+  });
+  assert.match(wsBody, /Supply Order from Sharma Hardware/);
+  assert.match(wsBody, /TMT Steel Bar × 5 tons @ ₹52,000/);
+
+  const rulesCode = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf-8');
+  assert.ok(rulesCode.includes("'imageUrl', 'productName', 'productQty', 'productPrice'"));
+  assert.ok(rulesCode.includes('match /notificationLogs/{logId}'));
+  assert.ok(rulesCode.includes('existing().recipientUid == request.auth.uid'));
+
+  const apiCode = fs.readFileSync(path.resolve(process.cwd(), 'server/apiApp.ts'), 'utf-8');
+  assert.ok(apiCode.includes('/api/admin/notifications/logs'));
+  assert.ok(apiCode.includes('fetchFallbackFirestoreTokensForRecipient'));
+  assert.ok(apiCode.includes('Not authorized to send notifications for this order.'));
+
+  const swCode = fs.readFileSync(path.resolve(process.cwd(), 'public/firebase-messaging-sw.js'), 'utf-8');
+  assert.ok(swCode.includes('notifOptions.image = safeImageUrl'));
+  assert.ok(swCode.includes('/^https:\\/\\//i.test(rawImage)'));
+});
+

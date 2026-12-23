@@ -8,6 +8,7 @@ import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { z } from 'zod';
 import { getApp, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
+import { getFirestore } from 'firebase-admin/firestore';
 import { getMessaging } from 'firebase-admin/messaging';
 import {
   detectDirectionTokens,
@@ -33,6 +34,7 @@ import {
   buildPushNotificationTag,
   classifyMulticastResult,
   isFcmPermissionOrCredentialError,
+  isTransientFcmErrorCode,
   resolveRoleTokenTargets,
   shouldSuppressDuplicatePush,
   type ServerTokenTargetInput,
@@ -282,6 +284,26 @@ function getFirebaseAdminMessaging(): ReturnType<typeof getMessaging> | null {
   }
 }
 
+let cachedAdminFirestore: ReturnType<typeof getFirestore> | null = null;
+
+function getFirebaseAdminFirestore(): ReturnType<typeof getFirestore> | null {
+  if (cachedAdminFirestore) return cachedAdminFirestore;
+  const appInstance = getFirebaseAdminApp();
+  if (!appInstance) return null;
+  try {
+    cachedAdminFirestore = firebaseConfig.firestoreDatabaseId
+      ? getFirestore(appInstance, firebaseConfig.firestoreDatabaseId)
+      : getFirestore(appInstance);
+    return cachedAdminFirestore;
+  } catch (err) {
+    console.error(
+      '[OPM Firebase Admin Firestore Init Error]',
+      redactSensitiveText(err instanceof Error ? err.message : String(err))
+    );
+    return null;
+  }
+}
+
 interface RegisteredServerFcmEntry {
   id: string;
   uid: string;
@@ -325,6 +347,85 @@ function persistFcmRegistry() {
 }
 
 hydrateFcmRegistry();
+
+interface NotificationDeliveryLogEntry {
+  id: string;
+  timestamp: string;
+  orderId?: string;
+  orderType?: 'customer_to_retailer' | 'retailer_to_distributor';
+  type: string;
+  senderUid?: string;
+  senderName?: string;
+  recipientUid: string;
+  recipientRole: 'customer' | 'retailer' | 'distributor' | 'admin';
+  productName?: string;
+  productQty?: string;
+  productPrice?: number;
+  totalAmount?: number;
+  hasImage: boolean;
+  attempted: number;
+  successCount: number;
+  failureCount: number;
+  status: 'sent' | 'partial' | 'failed' | 'deduplicated' | 'no_tokens' | 'iam_denied';
+  errorSummary?: string;
+  runtime: 'vercel' | 'cloud-run' | 'node';
+}
+
+const notificationDeliveryLogs: NotificationDeliveryLogEntry[] = [];
+
+function recordNotificationDeliveryLog(entry: Omit<NotificationDeliveryLogEntry, 'id' | 'timestamp' | 'runtime'>) {
+  const fullEntry: NotificationDeliveryLogEntry = {
+    id: `nlog_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+    timestamp: new Date().toISOString(),
+    runtime: detectServerRuntimeKind(),
+    ...entry,
+  };
+  notificationDeliveryLogs.unshift(fullEntry);
+  if (notificationDeliveryLogs.length > 200) {
+    notificationDeliveryLogs.length = 200;
+  }
+  const adminDb = getFirebaseAdminFirestore();
+  if (adminDb) {
+    void adminDb
+      .collection('notificationLogs')
+      .doc(fullEntry.id)
+      .set(fullEntry)
+      .catch(() => undefined);
+  }
+}
+
+async function fetchFallbackFirestoreTokensForRecipient(
+  recipientUid: string,
+  recipientRole: 'customer' | 'retailer' | 'distributor' | 'admin'
+): Promise<ServerTokenTargetInput[]> {
+  const adminDb = getFirebaseAdminFirestore();
+  if (!adminDb) return [];
+  try {
+    const q =
+      recipientUid === 'admin' || recipientRole === 'admin'
+        ? adminDb.collection('fcmTokens').where('role', '==', 'admin').where('active', '==', true).limit(20)
+        : adminDb.collection('fcmTokens').where('uid', '==', recipientUid).where('active', '==', true).limit(20);
+    const snap = await q.get();
+    const out: ServerTokenTargetInput[] = [];
+    const seen = new Set<string>();
+    for (const d of snap.docs) {
+      const data = d.data() || {};
+      const tok = String(data.token || '').trim();
+      if (!tok || seen.has(tok)) continue;
+      seen.add(tok);
+      out.push({
+        uid: String(data.uid || recipientUid),
+        role: (data.role as ServerTokenTargetInput['role']) || recipientRole,
+        userName: typeof data.userName === 'string' ? data.userName : undefined,
+        platform: (data.platform as ServerTokenTargetInput['platform']) || 'web',
+        token: tok,
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
 
 function upsertServerFcmEntry(entry: RegisteredServerFcmEntry) {
   const existing = fcmTokenRegistryByUid.get(entry.uid) || [];
@@ -464,6 +565,13 @@ async function sendMulticastFcmPush(params: {
   type: string;
   baseUrl?: string;
   targetUrl?: string;
+  imageUrl?: string;
+  orderType?: 'customer_to_retailer' | 'retailer_to_distributor';
+  senderName?: string;
+  productName?: string;
+  productQty?: string;
+  productPrice?: number;
+  totalAmount?: number;
 }) {
   if (params.targets.length === 0) {
     return buildEmptyFcmResult('No registered FCM device tokens found for target recipient.');
@@ -499,11 +607,15 @@ async function sendMulticastFcmPush(params: {
     if (!messaging) {
       throw new Error(adminMessagingInitError || 'Firebase Admin Messaging is unavailable.');
     }
-    // Data-first WebPush payload so public/firebase-messaging-sw.js onBackgroundMessage
-    // owns Web/PWA notifications without duplicate OS banners, plus Android notification
-    // channel metadata for native Android FCM background/tray display.
-    const response = await messaging.sendEachForMulticast({
-      tokens: params.targets.map((t) => t.token),
+    const safeImageUrl =
+      typeof params.imageUrl === 'string' &&
+      /^https:\/\//i.test(params.imageUrl.trim()) &&
+      params.imageUrl.trim().length <= 1500
+        ? params.imageUrl.trim()
+        : '';
+
+    const buildPayloadForTokens = (tokens: string[]) => ({
+      tokens,
       data: {
         orderId: String(params.orderId || ''),
         shopId: String(params.shopId || ''),
@@ -513,9 +625,16 @@ async function sendMulticastFcmPush(params: {
         tag: pushTag,
         title: params.title,
         body: params.body,
+        ...(safeImageUrl ? { imageUrl: safeImageUrl } : {}),
+        ...(params.orderType ? { orderType: params.orderType } : {}),
+        ...(params.senderName ? { senderName: params.senderName.slice(0, 120) } : {}),
+        ...(params.productName ? { productName: params.productName.slice(0, 140) } : {}),
+        ...(params.productQty ? { productQty: params.productQty.slice(0, 60) } : {}),
+        ...(typeof params.productPrice === 'number' ? { productPrice: String(params.productPrice) } : {}),
+        ...(typeof params.totalAmount === 'number' ? { totalAmount: String(params.totalAmount) } : {}),
       },
       android: {
-        priority: 'high',
+        priority: 'high' as const,
         ttl: 86400 * 1000,
         notification: {
           channelId: 'opm_mart_orders',
@@ -523,6 +642,7 @@ async function sendMulticastFcmPush(params: {
           body: params.body,
           sound: 'default',
           tag: pushTag,
+          ...(safeImageUrl ? { imageUrl: safeImageUrl } : {}),
         },
       },
       webpush: {
@@ -536,14 +656,41 @@ async function sendMulticastFcmPush(params: {
       },
     });
 
-    const classified = classifyMulticastResult(
-      params.targets,
-      response.responses.map((r) => ({
-        success: r.success,
-        messageId: r.messageId,
-        error: r.error ? { code: r.error.code, message: r.error.message } : undefined,
-      }))
-    );
+    // Retry ONLY transiently failed tokens (max 2 retries with backoff) to avoid duplicate deliveries.
+    const aggregatedResponses: Array<{
+      success: boolean;
+      messageId?: string;
+      error?: { code?: string; message?: string };
+    }> = new Array(params.targets.length);
+    let pendingIndices = params.targets.map((_t, idx) => idx);
+    const backoffMs = [0, 350, 850];
+
+    for (let attempt = 0; attempt < backoffMs.length && pendingIndices.length > 0; attempt++) {
+      if (backoffMs[attempt] > 0) {
+        await new Promise((resolve) => setTimeout(resolve, backoffMs[attempt]));
+      }
+      const batchTokens = pendingIndices.map((i) => params.targets[i].token);
+      const response = await messaging.sendEachForMulticast(buildPayloadForTokens(batchTokens));
+      const nextPending: number[] = [];
+      response.responses.forEach((r, localIdx) => {
+        const origIdx = pendingIndices[localIdx];
+        aggregatedResponses[origIdx] = {
+          success: r.success,
+          messageId: r.messageId,
+          error: r.error ? { code: r.error.code, message: r.error.message } : undefined,
+        };
+        if (
+          !r.success &&
+          attempt < backoffMs.length - 1 &&
+          isTransientFcmErrorCode(`${r.error?.code || ''} ${r.error?.message || ''}`)
+        ) {
+          nextPending.push(origIdx);
+        }
+      });
+      pendingIndices = nextPending;
+    }
+
+    const classified = classifyMulticastResult(params.targets, aggregatedResponses);
 
     const invalidTokens = params.targets
       .filter((_t, idx) => classified.results[idx]?.shouldRemoveToken)
@@ -2005,6 +2152,101 @@ export function createApiApp(): express.Express {
   });
 
   app.get(
+    '/api/auth/session-capabilities',
+    requireFirebaseAuth,
+    asyncHandler<AuthedRequest>(async (req, res) => {
+      const isOwnerAdmin =
+        Boolean(req.email) &&
+        req.email!.toLowerCase() === ADMIN_EMAIL.toLowerCase() &&
+        req.emailVerified === true;
+
+      if (isOwnerAdmin) {
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({
+          uid: req.uid,
+          email: req.email,
+          emailVerified: true,
+          isOwnerAdmin: true,
+          adminDashboardVisible: true,
+          authorizedModes: ['admin', 'customer', 'retailer', 'distributor'],
+          source: 'token-verified',
+        });
+        return;
+      }
+
+      let storedRole: 'customer' | 'retailer' | 'distributor' = 'customer';
+      let approvedRetailer = false;
+      let approvedDistributor = false;
+      let source: 'firebase-admin-verified' | 'token-verified' = 'token-verified';
+
+      const adminDb = getFirebaseAdminFirestore();
+      if (adminDb && req.uid) {
+        try {
+          const userSnap = await adminDb.collection('users').doc(req.uid).get();
+          const userData = userSnap.exists ? (userSnap.data() || {}) : {};
+          if (userData.role === 'retailer' || userData.role === 'distributor') {
+            storedRole = userData.role;
+          }
+          if (typeof userData.shopId === 'string' && userData.shopId.trim()) {
+            const shopSnap = await adminDb.collection('shops').doc(userData.shopId.trim()).get();
+            const shopData = shopSnap.exists ? (shopSnap.data() || {}) : {};
+            const isApproved =
+              shopData.ownerUid === req.uid &&
+              (shopData.verified === true || shopData.kycStatus === 'verified') &&
+              shopData.kycStatus !== 'rejected' &&
+              shopData.inStock !== false &&
+              shopData.accountStatus !== 'suspended' &&
+              shopData.accountStatus !== 'deactivated';
+            approvedRetailer = Boolean(isApproved);
+          }
+          if (typeof userData.distributorId === 'string' && userData.distributorId.trim()) {
+            const distSnap = await adminDb
+              .collection('distributors')
+              .doc(userData.distributorId.trim())
+              .get();
+            const distData = distSnap.exists ? (distSnap.data() || {}) : {};
+            const isApproved =
+              distData.ownerUid === req.uid &&
+              (distData.verified === true || distData.kycStatus === 'verified') &&
+              distData.kycStatus !== 'rejected' &&
+              distData.active !== false &&
+              distData.accountStatus !== 'suspended' &&
+              distData.accountStatus !== 'deactivated';
+            approvedDistributor = Boolean(isApproved);
+          }
+          source = 'firebase-admin-verified';
+        } catch {
+          // Graceful fallback when runtime SA lacks Firestore Admin IAM
+          source = 'token-verified';
+        }
+      }
+
+      const authorizedModes: Array<'customer' | 'retailer' | 'distributor'> =
+        approvedRetailer && approvedDistributor
+          ? storedRole === 'distributor'
+            ? ['distributor', 'customer']
+            : ['retailer', 'customer']
+          : approvedRetailer
+            ? ['retailer', 'customer']
+            : approvedDistributor
+              ? ['distributor', 'customer']
+              : ['customer'];
+
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        uid: req.uid,
+        email: req.email || null,
+        emailVerified: Boolean(req.emailVerified),
+        isOwnerAdmin: false,
+        adminDashboardVisible: false,
+        storedRole,
+        authorizedModes,
+        source,
+      });
+    })
+  );
+
+  app.get(
     '/api/admin/api-health',
     requireFirebaseAuth,
     requireAdminAuth,
@@ -2060,30 +2302,51 @@ export function createApiApp(): express.Express {
     userName: z.string().max(100).optional().default(''),
   });
 
-  app.post('/api/fcm/register-device', requireFirebaseAuth, (req: AuthedRequest, res) => {
-    const parsed = RegisterFcmTokenSchema.safeParse(req.body);
-    if (!parsed.success || !req.uid) {
-      res.status(400).json({ error: 'Invalid FCM device registration payload.' });
-      return;
-    }
-    const isAdminCaller =
-      Boolean(req.email) &&
-      req.email!.toLowerCase() === ADMIN_EMAIL.toLowerCase() &&
-      req.emailVerified === true;
-    const assignedRole =
-      parsed.data.role === 'admin' && !isAdminCaller ? 'customer' : parsed.data.role;
+  app.post(
+    '/api/fcm/register-device',
+    requireFirebaseAuth,
+    asyncHandler<AuthedRequest>(async (req, res) => {
+      const parsed = RegisterFcmTokenSchema.safeParse(req.body);
+      if (!parsed.success || !req.uid) {
+        res.status(400).json({ error: 'Invalid FCM device registration payload.' });
+        return;
+      }
+      const isAdminCaller =
+        Boolean(req.email) &&
+        req.email!.toLowerCase() === ADMIN_EMAIL.toLowerCase() &&
+        req.emailVerified === true;
 
-    upsertServerFcmEntry({
-      id: parsed.data.id,
-      uid: req.uid,
-      role: assignedRole,
-      userName: parsed.data.userName || undefined,
-      platform: parsed.data.platform,
-      token: parsed.data.token,
-      updatedAtMs: Date.now(),
-    });
-    res.json({ ok: true, role: assignedRole });
-  });
+      let assignedRole: 'customer' | 'retailer' | 'distributor' | 'admin' =
+        parsed.data.role === 'admin' && !isAdminCaller ? 'customer' : parsed.data.role;
+
+      // Cross-check non-admin business role claims against Firestore when Admin SDK is permitted.
+      if (!isAdminCaller && (assignedRole === 'retailer' || assignedRole === 'distributor')) {
+        const adminDb = getFirebaseAdminFirestore();
+        if (adminDb) {
+          try {
+            const userSnap = await adminDb.collection('users').doc(req.uid).get();
+            const storedRole = userSnap.exists ? userSnap.data()?.role : 'customer';
+            if (storedRole !== assignedRole) {
+              assignedRole = 'customer';
+            }
+          } catch {
+            // Keep validated non-admin role only if Admin Firestore is unreachable on this host
+          }
+        }
+      }
+
+      upsertServerFcmEntry({
+        id: parsed.data.id,
+        uid: req.uid,
+        role: assignedRole,
+        userName: parsed.data.userName || undefined,
+        platform: parsed.data.platform,
+        token: parsed.data.token,
+        updatedAtMs: Date.now(),
+      });
+      res.json({ ok: true, role: assignedRole });
+    })
+  );
 
   const UnregisterFcmTokenSchema = z.object({
     id: z.string().max(128).optional(),
@@ -2123,6 +2386,13 @@ export function createApiApp(): express.Express {
     orderId: z.string().regex(/^[a-zA-Z0-9_\-]+$/).max(128).optional(),
     shopId: z.string().regex(/^[a-zA-Z0-9_\-]+$/).max(128).optional(),
     targetUrl: z.string().max(240).optional(),
+    imageUrl: z.string().max(1500).regex(/^https:\/\//i).optional(),
+    orderType: z.enum(['customer_to_retailer', 'retailer_to_distributor']).optional(),
+    senderName: z.string().max(120).optional(),
+    productName: z.string().max(140).optional(),
+    productQty: z.string().max(60).optional(),
+    productPrice: z.number().nonnegative().max(100000000).optional(),
+    totalAmount: z.number().nonnegative().max(100000000).optional(),
     type: z.enum(['new_order', 'status_update', 'payment', 'kyc', 'complaint', 'registration', 'subscription', 'test_push']).default('status_update'),
   });
 
@@ -2146,6 +2416,57 @@ export function createApiApp(): express.Express {
       return;
     }
 
+    // Verify caller is authorized for this order when Admin Firestore access is available.
+    if (!isAdminCaller && parsed.data.orderId && req.uid) {
+      const adminDb = getFirebaseAdminFirestore();
+      if (adminDb) {
+        try {
+          const isWholesale =
+            parsed.data.orderType === 'retailer_to_distributor' ||
+            parsed.data.orderId.startsWith('WO-');
+          const orderSnap = await adminDb
+            .collection(isWholesale ? 'wholesaleOrders' : 'orders')
+            .doc(parsed.data.orderId)
+            .get();
+          if (orderSnap.exists) {
+            const ord = orderSnap.data() || {};
+            const allowedSenders = isWholesale
+              ? [String(ord.retailerUid || ''), String(ord.distributorOwnerUid || '')]
+              : [String(ord.customerUid || ''), String(ord.retailerUid || '')];
+            if (!allowedSenders.includes(req.uid)) {
+              res.status(403).json({ error: 'Not authorized to send notifications for this order.' });
+              return;
+            }
+            const allowedRecipients =
+              parsed.data.recipientRole === 'admin' || parsed.data.recipientUid === 'admin'
+                ? ['admin', parsed.data.recipientUid]
+                : allowedSenders;
+            if (!allowedRecipients.includes(parsed.data.recipientUid)) {
+              res.status(403).json({ error: 'Recipient does not belong to this order.' });
+              return;
+            }
+          }
+        } catch {
+          // Graceful fallback when preview runtime lacks Firestore Admin IAM
+        }
+      }
+    }
+
+    const baseLogMeta = {
+      orderId: parsed.data.orderId,
+      orderType: parsed.data.orderType,
+      type: parsed.data.type,
+      senderUid: req.uid,
+      senderName: parsed.data.senderName,
+      recipientUid: parsed.data.recipientUid,
+      recipientRole: parsed.data.recipientRole,
+      productName: parsed.data.productName,
+      productQty: parsed.data.productQty,
+      productPrice: parsed.data.productPrice,
+      totalAmount: parsed.data.totalAmount,
+      hasImage: Boolean(parsed.data.imageUrl),
+    };
+
     const dedupKey = buildPushDedupKey({
       recipientUid: parsed.data.recipientUid,
       orderId: parsed.data.orderId,
@@ -2153,6 +2474,13 @@ export function createApiApp(): express.Express {
       title: parsed.data.title,
     });
     if (shouldSuppressDuplicatePush(recentPushDispatchCache, dedupKey, parsed.data.type)) {
+      recordNotificationDeliveryLog({
+        ...baseLogMeta,
+        attempted: 0,
+        successCount: 0,
+        failureCount: 0,
+        status: 'deduplicated',
+      });
       res.json({
         ...buildEmptyFcmResult(),
         deduplicated: true,
@@ -2173,12 +2501,28 @@ export function createApiApp(): express.Express {
       }
     }
 
-    const targets = resolveRoleTokenTargets(allRegisteredTargets, {
+    let targets = resolveRoleTokenTargets(allRegisteredTargets, {
       recipientUid: parsed.data.recipientUid,
       recipientRole: parsed.data.recipientRole,
     });
 
+    // Cold-start fallback: load active tokens directly from Firestore when in-memory cache is empty.
     if (targets.length === 0) {
+      targets = await fetchFallbackFirestoreTokensForRecipient(
+        parsed.data.recipientUid,
+        parsed.data.recipientRole
+      );
+    }
+
+    if (targets.length === 0) {
+      recordNotificationDeliveryLog({
+        ...baseLogMeta,
+        attempted: 0,
+        successCount: 0,
+        failureCount: 0,
+        status: 'no_tokens',
+        errorSummary: 'No active FCM tokens found for recipient.',
+      });
       res.json(
         buildEmptyFcmResult(
           'Recipient has no active FCM device token synced on this server yet.'
@@ -2196,6 +2540,13 @@ export function createApiApp(): express.Express {
       orderId: parsed.data.orderId,
       shopId: parsed.data.shopId,
       targetUrl: parsed.data.targetUrl,
+      imageUrl: parsed.data.imageUrl,
+      orderType: parsed.data.orderType,
+      senderName: parsed.data.senderName,
+      productName: parsed.data.productName,
+      productQty: parsed.data.productQty,
+      productPrice: parsed.data.productPrice,
+      totalAmount: parsed.data.totalAmount,
       type: parsed.data.type,
       baseUrl,
     });
@@ -2204,7 +2555,53 @@ export function createApiApp(): express.Express {
       recentPushDispatchCache.set(dedupKey, Date.now());
     }
 
+    const status = result.iamOrCredentialError
+      ? 'iam_denied'
+      : result.successCount === result.attempted && result.attempted > 0
+        ? 'sent'
+        : result.successCount > 0
+          ? 'partial'
+          : 'failed';
+    recordNotificationDeliveryLog({
+      ...baseLogMeta,
+      attempted: result.attempted,
+      successCount: result.successCount,
+      failureCount: result.failureCount,
+      status,
+      errorSummary:
+        result.iamOrCredentialError ||
+        result.results.find((r) => !r.success)?.errorMessage ||
+        undefined,
+    });
+
     res.json(result);
+  }));
+
+  app.get('/api/admin/notifications/logs', requireFirebaseAuth, requireAdminAuth, asyncHandler<AuthedRequest>(async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    let mergedLogs = [...notificationDeliveryLogs];
+    const adminDb = getFirebaseAdminFirestore();
+    if (adminDb) {
+      try {
+        const snap = await adminDb
+          .collection('notificationLogs')
+          .orderBy('timestamp', 'desc')
+          .limit(60)
+          .get();
+        const byId = new Map<string, NotificationDeliveryLogEntry>();
+        for (const item of mergedLogs) byId.set(item.id, item);
+        for (const d of snap.docs) {
+          const data = d.data() as NotificationDeliveryLogEntry;
+          if (data?.id && !byId.has(data.id)) byId.set(data.id, data);
+        }
+        mergedLogs = Array.from(byId.values())
+          .sort((a, b) => String(b.timestamp || '').localeCompare(String(a.timestamp || '')))
+          .slice(0, 100);
+      } catch {
+        // Return in-memory logs when Firestore Admin IAM is unavailable
+      }
+    }
+    res.json({ ok: true, logs: mergedLogs });
   }));
 
   app.get('/api/admin/fcm/diagnostics', requireFirebaseAuth, requireAdminAuth, asyncHandler<AuthedRequest>(async (_req, res) => {

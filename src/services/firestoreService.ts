@@ -16,6 +16,7 @@ import {
   startAfter,
   updateDoc,
   where,
+  writeBatch,
   Unsubscribe,
 } from 'firebase/firestore';
 import {
@@ -36,6 +37,11 @@ import { inferDistrictAndStateFromPincode } from '../utils/pincodeDistrictHint';
 import { clearGeoAndDistanceCaches } from '../utils/geoAndPricing';
 import { clearImageRuntimeCache } from '../utils/imageCache';
 import { dispatchOrderPushNotification } from './fcmFirestoreService';
+import {
+  formatRichOrderNotificationBody,
+  sanitizeNotificationImageUrl,
+  sanitizePushImageUrl,
+} from '../utils/fcmHelpers';
 import { normalizeBarcodeOrSku } from '../utils/barcodeFormats';
 import {
   AppNotification,
@@ -133,6 +139,15 @@ const materialsInFlight = new Map<string, Promise<MaterialItem[]>>();
 
 let geoIndexUnavailable = false;
 
+function dedupeShopsById(list: Shop[]): Shop[] {
+  const map = new Map<string, Shop>();
+  for (const s of list) {
+    if (!s || !s.id) continue;
+    map.set(s.id, s);
+  }
+  return Array.from(map.values());
+}
+
 function readCachedVerifiedShops(): Shop[] {
   if (typeof window === 'undefined') return [];
   try {
@@ -142,14 +157,16 @@ function readCachedVerifiedShops(): Shop[] {
     if (!parsed || typeof parsed.exp !== 'number' || parsed.exp <= Date.now() || !Array.isArray(parsed.shops)) {
       return [];
     }
-    return parsed.shops.filter(
-      (s) =>
-        s &&
-        (s.verified === true || s.kycStatus === 'verified') &&
-        s.kycStatus !== 'rejected' &&
-        s.inStock !== false &&
-        s.accountStatus !== 'suspended' &&
-        s.accountStatus !== 'deactivated'
+    return dedupeShopsById(
+      parsed.shops.filter(
+        (s) =>
+          s &&
+          (s.verified === true || s.kycStatus === 'verified') &&
+          s.kycStatus !== 'rejected' &&
+          s.inStock !== false &&
+          s.accountStatus !== 'suspended' &&
+          s.accountStatus !== 'deactivated'
+      )
     );
   } catch {
     return [];
@@ -159,14 +176,16 @@ function readCachedVerifiedShops(): Shop[] {
 function writeCachedVerifiedShops(list: Shop[]) {
   if (typeof window === 'undefined') return;
   try {
-    const approvedActive = list.filter(
-      (s) =>
-        s &&
-        (s.verified === true || s.kycStatus === 'verified') &&
-        s.kycStatus !== 'rejected' &&
-        s.inStock !== false &&
-        s.accountStatus !== 'suspended' &&
-        s.accountStatus !== 'deactivated'
+    const approvedActive = dedupeShopsById(
+      list.filter(
+        (s) =>
+          s &&
+          (s.verified === true || s.kycStatus === 'verified') &&
+          s.kycStatus !== 'rejected' &&
+          s.inStock !== false &&
+          s.accountStatus !== 'suspended' &&
+          s.accountStatus !== 'deactivated'
+      )
     );
     if (approvedActive.length === 0) {
       window.localStorage.removeItem(SHOPS_LOCAL_CACHE_KEY);
@@ -2647,7 +2666,7 @@ export function subscribeToVerifiedShops(
     });
 
     if (!isAdmin && registeredSnapshotReady) {
-      writeCachedVerifiedShops([...legacyVerifiedDocs, ...registeredDocs]);
+      writeCachedVerifiedShops(dedupeShopsById([...legacyVerifiedDocs, ...registeredDocs]));
     }
 
     onShops(instantList);
@@ -3164,7 +3183,10 @@ export function validateOrderPayloadAgainstRules(
   return issues;
 }
 
-export async function createOrderAndNotifyRetailer(order: Order): Promise<string> {
+export async function createOrderAndNotifyRetailer(
+  order: Order,
+  notifMeta?: { imageUrl?: string; productName?: string }
+): Promise<string> {
   const initialOrderId = cleanId(order.id || generateUniqueOrderId());
   const safeShopId = cleanId(order.shopId);
   let activeOrderId = initialOrderId;
@@ -3310,9 +3332,30 @@ export async function createOrderAndNotifyRetailer(order: Order): Promise<string
       .map((i) => `${i.name} (${i.quantityLabel})`)
       .join(', ');
     const notifId = cleanId(`notif_${activeOrderId}_${Date.now()}`);
-    const orderNotifTitle = cleanString(`New Order ${activeOrderId} Received!`, 118);
+    const firstOrderItem = order.items[0];
+    const notifImageUrl = sanitizeNotificationImageUrl(notifMeta?.imageUrl);
+    const pushImageUrl = sanitizePushImageUrl(notifMeta?.imageUrl);
+    const notifProductName = cleanString(
+      notifMeta?.productName || firstOrderItem?.name || '',
+      138
+    );
+    const notifProductQty = cleanString(firstOrderItem?.quantityLabel || '', 58);
+    const notifProductPrice = Number(
+      firstOrderItem?.finalAmount ?? firstOrderItem?.amount ?? 0
+    );
+    const notifTotalAmount = Number(docPayload.totalAmount || 0);
+    const notifSenderName = cleanString(order.customerName || 'Customer', 118);
+    const orderNotifTitle = cleanString(`New Customer Order ${activeOrderId}`, 118);
     const orderNotifBody = cleanString(
-      `${order.customerName}: ${itemsPreview} · ₹${Number(docPayload.totalAmount).toLocaleString('en-IN')} (${Number(docPayload.shopDistanceKm)} km) · Address: ${String(docPayload.deliveryAddress)}`,
+      formatRichOrderNotificationBody({
+        orderType: 'customer_to_retailer',
+        senderName: notifSenderName,
+        productName: notifProductName || undefined,
+        productQty: notifProductQty || undefined,
+        productPrice: notifProductPrice > 0 ? notifProductPrice : undefined,
+        totalAmount: notifTotalAmount,
+        extra: `${Number(docPayload.shopDistanceKm)} km`,
+      }),
       295
     );
     void setDoc(doc(db, 'notifications', notifId), {
@@ -3324,7 +3367,14 @@ export async function createOrderAndNotifyRetailer(order: Order): Promise<string
       title: orderNotifTitle,
       body: orderNotifBody,
       type: 'new_order',
+      orderType: 'customer_to_retailer',
+      senderName: notifSenderName,
+      totalAmount: notifTotalAmount,
       read: false,
+      ...(notifImageUrl ? { imageUrl: notifImageUrl } : {}),
+      ...(notifProductName ? { productName: notifProductName } : {}),
+      ...(notifProductQty ? { productQty: notifProductQty } : {}),
+      ...(notifProductPrice > 0 ? { productPrice: notifProductPrice } : {}),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     }).catch((notifErr) => {
@@ -3337,6 +3387,13 @@ export async function createOrderAndNotifyRetailer(order: Order): Promise<string
       body: orderNotifBody,
       orderId: activeOrderId,
       shopId: safeShopId,
+      imageUrl: pushImageUrl,
+      orderType: 'customer_to_retailer',
+      senderName: notifSenderName,
+      productName: notifProductName || undefined,
+      productQty: notifProductQty || undefined,
+      productPrice: notifProductPrice > 0 ? notifProductPrice : undefined,
+      totalAmount: notifTotalAmount,
       type: 'new_order',
     });
     void dispatchOrderPushNotification({
@@ -3344,11 +3401,18 @@ export async function createOrderAndNotifyRetailer(order: Order): Promise<string
       recipientRole: 'admin',
       title: cleanString(`New Order ${activeOrderId} Placed`, 118),
       body: cleanString(
-        `${String(docPayload.shopName)} · ${String(docPayload.customerName)} ordered ₹${Number(docPayload.totalAmount).toLocaleString('en-IN')}`,
+        `${String(docPayload.shopName)} · ${notifSenderName} · ₹${notifTotalAmount.toLocaleString('en-IN')}`,
         295
       ),
       orderId: activeOrderId,
       shopId: safeShopId,
+      imageUrl: pushImageUrl,
+      orderType: 'customer_to_retailer',
+      senderName: notifSenderName,
+      productName: notifProductName || undefined,
+      productQty: notifProductQty || undefined,
+      productPrice: notifProductPrice > 0 ? notifProductPrice : undefined,
+      totalAmount: notifTotalAmount,
       type: 'new_order',
     });
     return activeOrderId;
@@ -3809,6 +3873,16 @@ export function subscribeToNotifications(
             body: String(data.body || ''),
             type: (data.type as AppNotification['type']) || 'status_update',
             read: Boolean(data.read),
+            imageUrl: typeof data.imageUrl === 'string' && data.imageUrl.trim() ? data.imageUrl.trim() : undefined,
+            productName: typeof data.productName === 'string' && data.productName.trim() ? data.productName.trim() : undefined,
+            productQty: typeof data.productQty === 'string' && data.productQty.trim() ? data.productQty.trim() : undefined,
+            productPrice: typeof data.productPrice === 'number' && Number.isFinite(data.productPrice) ? data.productPrice : undefined,
+            totalAmount: typeof data.totalAmount === 'number' && Number.isFinite(data.totalAmount) ? data.totalAmount : undefined,
+            senderName: typeof data.senderName === 'string' && data.senderName.trim() ? data.senderName.trim() : undefined,
+            orderType:
+              data.orderType === 'customer_to_retailer' || data.orderType === 'retailer_to_distributor'
+                ? data.orderType
+                : undefined,
             createdAtLabel: ts?.toDate
               ? ts.toDate().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })
               : 'Now',
@@ -3842,6 +3916,46 @@ export async function markNotificationRead(notifId: string) {
     );
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteNotification(notifId: string): Promise<void> {
+  const safeId = cleanId(notifId);
+  const path = `notifications/${safeId}`;
+  try {
+    await executeFirestoreWithRetry(() => deleteDoc(doc(db, 'notifications', safeId)), {
+      operationKey: `deleteNotif:${safeId}`,
+      requireAuth: true,
+      maxRetries: 2,
+      timeoutMs: 10000,
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export async function clearAllUserNotifications(uid: string): Promise<number> {
+  const safeUid = cleanId(uid);
+  if (!safeUid) return 0;
+  let totalDeleted = 0;
+  try {
+    for (let round = 0; round < 10; round++) {
+      const snap = await getDocs(
+        query(collection(db, 'notifications'), where('recipientUid', '==', safeUid), limit(400))
+      );
+      if (snap.empty) break;
+      const batch = writeBatch(db);
+      for (const docSnap of snap.docs) {
+        batch.delete(docSnap.ref);
+      }
+      await batch.commit();
+      totalDeleted += snap.size;
+      if (snap.size < 400) break;
+    }
+    return totalDeleted;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, 'notifications');
+    return totalDeleted;
   }
 }
 

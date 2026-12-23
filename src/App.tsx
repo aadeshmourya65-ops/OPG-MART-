@@ -28,6 +28,7 @@ import {
   ShoppingCart,
   Smartphone,
   Store,
+  Trash2,
   Truck,
   User,
   UtensilsCrossed,
@@ -62,7 +63,7 @@ import {
 } from './lib/fcm';
 import { buildPushDedupKey, shouldSuppressDuplicatePush } from './utils/fcmHelpers';
 import { computeFinancialSummaryReport } from './utils/adminFinance';
-import { fetchApiJson } from './utils/apiClient';
+import { fetchApiJson, resolveApiUrl } from './utils/apiClient';
 import { clearStableDraftId, getOrCreateStableDraftId } from './utils/formDraftStorage';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import firebaseConfig from '../firebase-applet-config.json';
@@ -80,6 +81,8 @@ import {
   getShopMaterialById,
   getUserProfile,
   hydrateShopMaterialsBatch,
+  clearAllUserNotifications,
+  deleteNotification,
   markNotificationRead,
   markOrderPaymentConfirmed,
   markShopInStock,
@@ -165,6 +168,21 @@ import {
   isApprovedActiveRetailer,
 } from './utils/businessRoleGuards';
 import {
+  canAccessRole,
+  evaluateUrlAccess,
+  getHomeScreenForRole,
+  isScreenAuthorizedForRole,
+  isVerifiedOwnerAdmin,
+  parseRequestedDashboardFromLocation,
+  resolveAuthorizedRoles,
+  resolvePersistableProfileRole,
+  resolvePostLoginRole,
+  resolveSafeScreenForRole,
+  type RequestedDashboardTarget,
+  type UrlAccessEvaluation,
+} from './utils/roleAccess';
+import { AccessDeniedView, RoleSelectionScreen } from './components/RoleAccessScreens';
+import {
   resolveStoredProductGstPricing,
   splitGstByTaxType,
 } from './utils/gstCalculator';
@@ -242,9 +260,11 @@ function lazyWithRetry<T extends React.ComponentType<any>>(
           msg.includes('mime type');
         if (isChunkErr && typeof window !== 'undefined') {
           try {
-            const key = 'opm_chunk_reload_once';
-            if (!window.sessionStorage.getItem(key)) {
-              window.sessionStorage.setItem(key, '1');
+            const tsKey = 'opm_chunk_reload_ts';
+            const lastRaw = window.sessionStorage.getItem(tsKey);
+            const lastTs = lastRaw ? Number(lastRaw) : 0;
+            if (!lastTs || Date.now() - lastTs >= 20_000) {
+              window.sessionStorage.setItem(tsKey, String(Date.now()));
               if (window.__opmHardReload) {
                 window.__opmHardReload(false);
               } else {
@@ -439,7 +459,14 @@ export default function App() {
   const [geoapifyConfigured, setGeoapifyConfigured] = useState(false);
 
   const [role, setRole] = useState<UserRole>('customer');
+  const [storedAccountRole, setStoredAccountRole] = useState<UserRole>('customer');
   const [screen, setScreen] = useState<AppScreen>('welcome');
+  const [accessDeniedEval, setAccessDeniedEval] = useState<UrlAccessEvaluation | null>(null);
+  const requestedUrlTargetRef = useRef<RequestedDashboardTarget | null>(
+    typeof window !== 'undefined'
+      ? parseRequestedDashboardFromLocation(window.location)
+      : null
+  );
   const activeScreenRef = useRef<AppScreen>('welcome');
   activeScreenRef.current = screen;
   const authTransitionInFlightRef = useRef(false);
@@ -577,6 +604,8 @@ export default function App() {
   const [showNotifDropdown, setShowNotifDropdown] = useState(false);
   const [pushBannerDismissed, setPushBannerDismissed] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [toastImageUrl, setToastImageUrl] = useState<string | null>(null);
+  const [clearingNotifs, setClearingNotifs] = useState(false);
   const [logoFailed, setLogoFailed] = useState(false);
   const [splashDone, setSplashDone] = useState(false);
   const handleSplashFinish = useCallback(() => {
@@ -757,17 +786,53 @@ export default function App() {
     }
   };
 
-  const isAuthorizedAdmin = Boolean(
-    authUser?.email &&
-      authUser.email.toLowerCase() === ADMIN_EMAIL.toLowerCase() &&
-      authUser.emailVerified
+  const isAuthorizedAdmin = isVerifiedOwnerAdmin(
+    authUser?.email,
+    authUser?.emailVerified,
+    ADMIN_EMAIL
   );
 
-  const showToast = (msg: string) => {
+  const showToast = (msg: string, imageUrl?: string) => {
     setToastMsg(msg);
+    setToastImageUrl(imageUrl && imageUrl.trim() ? imageUrl.trim() : null);
     setTimeout(() => {
-      setToastMsg((curr) => (curr === msg ? null : curr));
-    }, 3400);
+      setToastMsg((curr) => {
+        if (curr === msg) {
+          setToastImageUrl(null);
+          return null;
+        }
+        return curr;
+      });
+    }, 4000);
+  };
+
+  const handleDeleteNotificationItem = async (notifId: string) => {
+    setNotifications((prev) => prev.filter((item) => item.id !== notifId));
+    try {
+      await deleteNotification(notifId);
+    } catch {
+      showToast(isHi ? 'नोटिफिकेशन हटाने में समस्या आई।' : 'Could not delete notification.');
+    }
+  };
+
+  const handleClearAllNotifications = async () => {
+    if (!authUser || clearingNotifs || notifications.length === 0) return;
+    setClearingNotifs(true);
+    const snapshot = notifications;
+    setNotifications([]);
+    try {
+      const removed = await clearAllUserNotifications(authUser.uid);
+      showToast(
+        isHi
+          ? `${removed || snapshot.length} नोटिफिकेशन हटाए गए (ऑर्डर सुरक्षित हैं)`
+          : `Cleared ${removed || snapshot.length} notifications (orders remain safe)`
+      );
+    } catch {
+      setNotifications(snapshot);
+      showToast(isHi ? 'सभी नोटिफिकेशन हटाने में समस्या आई।' : 'Could not clear notifications.');
+    } finally {
+      setClearingNotifs(false);
+    }
   };
 
   const handleLanguageApplied = useCallback(
@@ -807,6 +872,7 @@ export default function App() {
     try {
       window.sessionStorage.removeItem('opm_boot_retry_once');
       window.sessionStorage.removeItem('opm_chunk_reload_once');
+      window.sessionStorage.removeItem('opm_chunk_reload_ts');
       const url = new URL(window.location.href);
       if (url.searchParams.has('_opm_v')) {
         url.searchParams.delete('_opm_v');
@@ -953,7 +1019,10 @@ export default function App() {
           currentScreenSnapshot === 'distributor-register';
         const bootHint = readBootHint(user.uid);
         if (bootHint && !authTransitionInFlightRef.current && !isOnRegistrationScreen) {
-          setRole(bootHint.role);
+          const isBootOwner = isVerifiedOwnerAdmin(user.email, user.emailVerified, ADMIN_EMAIL);
+          const safeBootRole: UserRole =
+            bootHint.role === 'admin' && !isBootOwner ? 'customer' : bootHint.role;
+          setRole(safeBootRole);
           if (bootHint.shopId) {
             setActiveRetailerShopId(bootHint.shopId);
           }
@@ -1084,143 +1153,191 @@ export default function App() {
             screenAfterProfileFetch === 'distributor-register';
 
           if (!skipRoleAndScreenRouting) {
-            if (pendingSharedTargetRef.current?.shopId) {
-              setRole(
-                user.email?.toLowerCase() === ADMIN_EMAIL.toLowerCase() && user.emailVerified
-                  ? 'admin'
-                  : profile.role === 'retailer'
-                    ? 'retailer'
-                    : profile.role === 'distributor'
-                      ? 'distributor'
-                      : 'customer'
-              );
+            const isVerifiedOwner = isVerifiedOwnerAdmin(
+              user.email,
+              user.emailVerified,
+              ADMIN_EMAIL
+            );
+            const loadedRole: UserRole = isVerifiedOwner
+              ? 'admin'
+              : profile.role === 'retailer'
+                ? 'retailer'
+                : profile.role === 'distributor'
+                  ? 'distributor'
+                  : 'customer';
+            setStoredAccountRole(loadedRole);
+
+            const pendingUrlTarget = requestedUrlTargetRef.current;
+
+            if (pendingSharedTargetRef.current?.shopId && !pendingUrlTarget) {
+              setRole(isVerifiedOwner ? 'admin' : 'customer');
               setSelectedShopId(pendingSharedTargetRef.current.shopId);
               setDirectoryBrowseMode(true);
               setScreen('shop-details');
-            } else if (
-              user.email?.toLowerCase() === ADMIN_EMAIL.toLowerCase() &&
-              user.emailVerified
-            ) {
+            } else if (isVerifiedOwner) {
               setRole('admin');
               writeBootHint(user.uid, { role: 'admin' });
-              setScreen((curr) => (curr === 'welcome' ? 'admin-dashboard' : curr));
-            } else {
-              const loadedRole: UserRole =
-                profile.role === 'retailer'
-                  ? 'retailer'
-                  : profile.role === 'distributor'
-                    ? 'distributor'
-                    : 'customer';
-              setRole(loadedRole);
-              writeBootHint(user.uid, {
-                role: loadedRole,
-                shopId: profile.shopId,
-                distributorId: profile.distributorId,
-              });
-              if (isVerifiedSession) {
-                if (loadedRole === 'distributor') {
-                  let myDist: Distributor | null = null;
-                  try {
-                    myDist = await (
-                      prefetchedDistPromise ??
-                      withTimeout(
-                        getDistributorByOwnerUid(user.uid),
-                        14000,
-                        getActiveLanguage() === 'hi'
-                          ? 'वितरक विवरण प्राप्त करने का समय समाप्त हो गया।'
-                          : 'Distributor lookup timed out.'
-                      )
-                    );
-                  } catch {
-                    // Fallback to profile.distributorId below
-                  }
-                  if (!active || authTransitionInFlightRef.current) return;
-                  if (myDist) {
-                    setOwnedDistributor(myDist);
-                    writeBootHint(user.uid, { role: 'distributor', distributorId: myDist.id });
-                    if (!profile.distributorId) {
-                      void saveUserProfile(user.uid, {
-                        ...profile,
-                        role: 'distributor',
-                        distributorId: myDist.id,
-                      }).catch(() => undefined);
-                    }
-                    setScreen((curr) => (curr === 'welcome' ? 'distributor-dashboard' : curr));
-                  } else if (profile.distributorId) {
-                    setScreen((curr) => (curr === 'welcome' ? 'distributor-dashboard' : curr));
-                  } else {
-                    setScreen((curr) => (curr === 'welcome' ? 'distributor-register' : curr));
-                  }
-                } else if (loadedRole === 'retailer') {
-                  let ownedShop: Shop | null = null;
-                  try {
-                    ownedShop = await (
-                      prefetchedShopPromise ??
-                      withTimeout(
-                        getShopByOwnerUid(user.uid),
-                        14000,
-                        getActiveLanguage() === 'hi'
-                          ? 'दुकान विवरण प्राप्त करने का समय समाप्त हो गया।'
-                          : 'Shop lookup timed out.'
-                      )
-                    );
-                  } catch {
-                    // Fallback to profile.shopId below
-                  }
-                  if (!active || authTransitionInFlightRef.current) return;
+              if (pendingUrlTarget) {
+                requestedUrlTargetRef.current = null;
+                setRole(pendingUrlTarget.requiredRole);
+                setScreen(pendingUrlTarget.targetScreen);
+              } else {
+                setScreen((curr) => (curr === 'welcome' ? 'role-select' : curr));
+              }
+            } else if (isVerifiedSession) {
+              let myDist: Distributor | null = null;
+              let ownedShop: Shop | null = null;
 
-                  if (ownedShop) {
-                    setActiveRetailerShopId(ownedShop.id);
-                    writeBootHint(user.uid, { role: 'retailer', shopId: ownedShop.id });
-                    setRetailerProfile((prev) => ({
-                      ...prev,
-                      fullName: ownedShop.ownerName || prev.fullName,
-                      shopName: ownedShop.name || prev.shopName,
-                      shopType: ownedShop.shopType || prev.shopType,
-                      bio: ownedShop.bio || prev.bio,
-                      ownerPhoto: ownedShop.ownerPhoto || prev.ownerPhoto,
-                      shopPhoto: ownedShop.shopPhoto || prev.shopPhoto,
-                      villageLocality: ownedShop.villageLocality || prev.villageLocality,
-                      town: ownedShop.town || prev.town,
-                      city: ownedShop.city || prev.city,
-                      tehsil: ownedShop.tehsil || prev.tehsil,
-                      district: ownedShop.district || prev.district,
-                      state: ownedShop.state || prev.state,
-                      pincode: ownedShop.pincode || prev.pincode,
-                      country: ownedShop.country || prev.country,
-                      locationSource: ownedShop.locationSource || prev.locationSource,
-                      gstNumber: ownedShop.gstNumber || prev.gstNumber,
-                      panNumber: ownedShop.panNumber || prev.panNumber,
-                      upiId: ownedShop.upiId || prev.upiId,
-                      mobile: ownedShop.contact || prev.mobile,
-                      lat: ownedShop.lat || prev.lat,
-                      lng: ownedShop.lng || prev.lng,
-                      coverageAreaKm: ownedShop.coverageAreaKm,
-                      fare5Km: ownedShop.fare5Km,
-                      fare10Km: ownedShop.fare10Km,
-                      fare15Km: ownedShop.fare15Km,
-                      deliveryBaseFee: ownedShop.deliveryBaseFee,
-                      deliveryExtraPerKm: ownedShop.deliveryExtraPerKm,
-                    }));
-                    if (!profile.shopId) {
-                      void saveUserProfile(user.uid, {
-                        ...profile,
-                        role: 'retailer',
-                        shopId: ownedShop.id,
-                      }).catch(() => undefined);
-                    }
-                    setScreen((curr) => (curr === 'welcome' ? 'home' : curr));
-                  } else if (profile.shopId) {
-                    setActiveRetailerShopId('');
-                    setScreen((curr) => (curr === 'welcome' ? 'home' : curr));
-                  } else {
-                    setActiveRetailerShopId('');
-                    setScreen((curr) => (curr === 'welcome' ? 'retailer-register' : curr));
+              if (loadedRole === 'distributor' || profile.distributorId || pendingUrlTarget?.requiredRole === 'distributor') {
+                try {
+                  myDist = await (
+                    prefetchedDistPromise ??
+                    withTimeout(
+                      getDistributorByOwnerUid(user.uid),
+                      14000,
+                      getActiveLanguage() === 'hi'
+                        ? 'वितरक विवरण प्राप्त करने का समय समाप्त हो गया।'
+                        : 'Distributor lookup timed out.'
+                    )
+                  );
+                } catch {
+                  myDist = null;
+                }
+                if (!active || authTransitionInFlightRef.current) return;
+                if (myDist) {
+                  setOwnedDistributor(myDist);
+                  if (!profile.distributorId) {
+                    void saveUserProfile(user.uid, {
+                      ...profile,
+                      role: 'distributor',
+                      distributorId: myDist.id,
+                    }).catch(() => undefined);
                   }
-                } else {
-                  setScreen((curr) => (curr === 'welcome' ? 'home' : curr));
                 }
               }
+
+              if (loadedRole === 'retailer' || profile.shopId || pendingUrlTarget?.requiredRole === 'retailer') {
+                try {
+                  ownedShop = await (
+                    prefetchedShopPromise ??
+                    withTimeout(
+                      getShopByOwnerUid(user.uid),
+                      14000,
+                      getActiveLanguage() === 'hi'
+                        ? 'दुकान विवरण प्राप्त करने का समय समाप्त हो गया।'
+                        : 'Shop lookup timed out.'
+                    )
+                  );
+                } catch {
+                  ownedShop = null;
+                }
+                if (!active || authTransitionInFlightRef.current) return;
+                if (ownedShop) {
+                  setActiveRetailerShopId(ownedShop.id);
+                  setRetailerProfile((prev) => ({
+                    ...prev,
+                    fullName: ownedShop!.ownerName || prev.fullName,
+                    shopName: ownedShop!.name || prev.shopName,
+                    shopType: ownedShop!.shopType || prev.shopType,
+                    bio: ownedShop!.bio || prev.bio,
+                    ownerPhoto: ownedShop!.ownerPhoto || prev.ownerPhoto,
+                    shopPhoto: ownedShop!.shopPhoto || prev.shopPhoto,
+                    villageLocality: ownedShop!.villageLocality || prev.villageLocality,
+                    town: ownedShop!.town || prev.town,
+                    city: ownedShop!.city || prev.city,
+                    tehsil: ownedShop!.tehsil || prev.tehsil,
+                    district: ownedShop!.district || prev.district,
+                    state: ownedShop!.state || prev.state,
+                    pincode: ownedShop!.pincode || prev.pincode,
+                    country: ownedShop!.country || prev.country,
+                    locationSource: ownedShop!.locationSource || prev.locationSource,
+                    gstNumber: ownedShop!.gstNumber || prev.gstNumber,
+                    panNumber: ownedShop!.panNumber || prev.panNumber,
+                    upiId: ownedShop!.upiId || prev.upiId,
+                    mobile: ownedShop!.contact || prev.mobile,
+                    lat: ownedShop!.lat || prev.lat,
+                    lng: ownedShop!.lng || prev.lng,
+                    coverageAreaKm: ownedShop!.coverageAreaKm,
+                    fare5Km: ownedShop!.fare5Km,
+                    fare10Km: ownedShop!.fare10Km,
+                    fare15Km: ownedShop!.fare15Km,
+                    deliveryBaseFee: ownedShop!.deliveryBaseFee,
+                    deliveryExtraPerKm: ownedShop!.deliveryExtraPerKm,
+                  }));
+                  if (!profile.shopId) {
+                    void saveUserProfile(user.uid, {
+                      ...profile,
+                      role: 'retailer',
+                      shopId: ownedShop.id,
+                    }).catch(() => undefined);
+                  }
+                } else {
+                  setActiveRetailerShopId('');
+                }
+              }
+
+              const bootCtx = {
+                isAuthorizedAdmin: false,
+                storedAccountRole: loadedRole,
+                ownedShop,
+                ownedDistributor: myDist,
+              };
+              const bootAllowedRoles = resolveAuthorizedRoles(bootCtx);
+
+              // Block unauthorized manually entered dashboard URLs immediately with Access Denied.
+              if (pendingUrlTarget) {
+                requestedUrlTargetRef.current = null;
+                const evalRes = evaluateUrlAccess(pendingUrlTarget, bootCtx);
+                if (!evalRes.allowed) {
+                  setRole(bootAllowedRoles.includes('retailer') ? 'retailer' : bootAllowedRoles.includes('distributor') ? 'distributor' : 'customer');
+                  setAccessDeniedEval(evalRes);
+                  setScreen('access-denied');
+                  return;
+                }
+                setAccessDeniedEval(null);
+                setRole(evalRes.requiredRole);
+                writeBootHint(user.uid, {
+                  role: evalRes.requiredRole,
+                  shopId: ownedShop?.id || profile.shopId,
+                  distributorId: myDist?.id || profile.distributorId,
+                });
+                setScreen(evalRes.targetScreen);
+                return;
+              }
+
+              // Pending/unapproved applicants NEVER enter Retailer or Distributor dashboards.
+              if (bootAllowedRoles.length > 1) {
+                const defaultBizRole: UserRole = bootAllowedRoles.includes('retailer')
+                  ? 'retailer'
+                  : 'distributor';
+                setRole(defaultBizRole);
+                writeBootHint(user.uid, {
+                  role: defaultBizRole,
+                  shopId: ownedShop?.id || profile.shopId,
+                  distributorId: myDist?.id || profile.distributorId,
+                });
+                setScreen((curr) => (curr === 'welcome' ? 'role-select' : curr));
+              } else {
+                setRole('customer');
+                writeBootHint(user.uid, {
+                  role: 'customer',
+                  shopId: ownedShop?.id || profile.shopId,
+                  distributorId: myDist?.id || profile.distributorId,
+                });
+                setScreen((curr) =>
+                  curr === 'welcome' ||
+                  curr === 'distributor-dashboard' ||
+                  curr === 'distributor-catalog' ||
+                  curr === 'distributor-orders' ||
+                  curr === 'distributor-profile'
+                    ? 'home'
+                    : curr
+                );
+              }
+            } else {
+              // Unverified session stays strictly on Customer Mode.
+              setRole('customer');
+              setScreen((curr) => (curr === 'welcome' ? 'home' : curr));
             }
           }
         } else {
@@ -1604,6 +1721,16 @@ export default function App() {
     const notifType = pendingDeepLinkOrder.notifType || '';
     const targetRole = pendingDeepLinkOrder.targetRole || '';
 
+    const ownedShopForDeepLink = shops.find((s) => s.ownerUid === authUser.uid) ?? null;
+    const ownedDistForDeepLink =
+      distributors.find((d) => d.ownerUid === authUser.uid) ?? ownedDistributor;
+    const deepLinkCtx = {
+      isAuthorizedAdmin,
+      storedAccountRole,
+      ownedShop: ownedShopForDeepLink,
+      ownedDistributor: ownedDistForDeepLink,
+    };
+
     if (targetId && targetId.startsWith('TEST-')) {
       showToast(
         getActiveLanguage() === 'hi'
@@ -1613,10 +1740,10 @@ export default function App() {
       if (targetRole === 'admin' && isAuthorizedAdmin) {
         setRole('admin');
         setScreen('admin-dashboard');
-      } else if (targetRole === 'distributor') {
+      } else if (targetRole === 'distributor' && canAccessRole('distributor', deepLinkCtx)) {
         setRole('distributor');
         setScreen('distributor-dashboard');
-      } else if (targetRole === 'retailer') {
+      } else if (targetRole === 'retailer' && canAccessRole('retailer', deepLinkCtx)) {
         setRole('retailer');
         setScreen('home');
       } else {
@@ -1636,12 +1763,21 @@ export default function App() {
 
     if (targetId.startsWith('WO-')) {
       const matchingWholesale = wholesaleOrders.find((wo) => wo.id === targetId);
-      const isDistributorTarget =
+      const wantsDistributor =
         targetRole === 'distributor' ||
         matchingWholesale?.distributorOwnerUid === authUser.uid;
-      setRole(isDistributorTarget ? 'distributor' : 'retailer');
-      setHighlightedWholesaleOrderId(targetId);
-      setScreen(isDistributorTarget ? 'distributor-orders' : 'retailer-distributors');
+      if (wantsDistributor && canAccessRole('distributor', deepLinkCtx)) {
+        setRole('distributor');
+        setHighlightedWholesaleOrderId(targetId);
+        setScreen('distributor-orders');
+      } else if (canAccessRole('retailer', deepLinkCtx)) {
+        setRole('retailer');
+        setHighlightedWholesaleOrderId(targetId);
+        setScreen('retailer-distributors');
+      } else {
+        setRole('customer');
+        setScreen('orders-list');
+      }
       setPendingDeepLinkOrder(null);
       return;
     }
@@ -1649,8 +1785,9 @@ export default function App() {
     if (targetId) {
       const matchingOrder = orders.find((o) => o.id === targetId);
       if (matchingOrder) {
-        const isRetailerTarget =
+        const wantsRetailer =
           matchingOrder.retailerUid === authUser.uid || targetRole === 'retailer';
+        const isRetailerTarget = wantsRetailer && canAccessRole('retailer', deepLinkCtx);
         setRole(isRetailerTarget ? 'retailer' : 'customer');
         setActiveOrderId(matchingOrder.id);
         if (
@@ -1687,19 +1824,29 @@ export default function App() {
       notifType === 'registration' ||
       !targetId
     ) {
-      if (targetRole === 'distributor') {
+      if (targetRole === 'distributor' && canAccessRole('distributor', deepLinkCtx)) {
         setRole('distributor');
         setScreen('distributor-dashboard');
-      } else if (targetRole === 'retailer') {
+      } else if (targetRole === 'retailer' && canAccessRole('retailer', deepLinkCtx)) {
         setRole('retailer');
         setScreen('home');
-      } else if (targetRole === 'customer') {
+      } else {
         setRole('customer');
         setScreen('orders-list');
       }
       setPendingDeepLinkOrder(null);
     }
-  }, [authUser, pendingDeepLinkOrder, orders, wholesaleOrders, isAuthorizedAdmin]);
+  }, [
+    authUser,
+    pendingDeepLinkOrder,
+    orders,
+    wholesaleOrders,
+    isAuthorizedAdmin,
+    storedAccountRole,
+    shops,
+    distributors,
+    ownedDistributor,
+  ]);
 
   const activeFcmRole: UserRole = isAuthorizedAdmin && role === 'admin' ? 'admin' : role;
 
@@ -1774,15 +1921,17 @@ export default function App() {
         const orderId = payload.data?.orderId || '';
         const notifType = payload.data?.type || 'status_update';
         const targetRole = payload.data?.role || activeFcmRole;
+        const notifImageUrl = payload.data?.imageUrl || payload.notification?.image || '';
         const shouldAlert = canFireForegroundAlert(authUser.uid, orderId, notifType, title);
         if (shouldAlert) {
-          showToast(body ? `${title} — ${body}` : title);
+          showToast(body ? `${title} — ${body}` : title, notifImageUrl || undefined);
           if (typeof document === 'undefined' || document.visibilityState === 'visible') {
             showBrowserNotification(title, body, {
               orderId,
               type: notifType,
               role: targetRole,
               url: payload.data?.url,
+              imageUrl: notifImageUrl || undefined,
             });
           }
           void import('./utils/invoice')
@@ -2373,11 +2522,53 @@ export default function App() {
   }, [authReady, authUser, pendingSharedTarget]);
 
   const navigate = (next: AppScreen) => {
-    if (next !== 'add-material') {
+    const ownedShopNow = authUser
+      ? shops.find((s) => s.ownerUid === authUser.uid) ?? null
+      : null;
+    const ownedDistNow = authUser
+      ? distributors.find((d) => d.ownerUid === authUser.uid) ?? ownedDistributor
+      : null;
+    const navCtx = {
+      isAuthorizedAdmin,
+      storedAccountRole,
+      ownedShop: ownedShopNow,
+      ownedDistributor: ownedDistNow,
+    };
+    const safeNext =
+      next === 'welcome' ||
+      next === 'customer-register' ||
+      next === 'retailer-register' ||
+      next === 'distributor-register'
+        ? next
+        : isScreenAuthorizedForRole(next, role, navCtx)
+          ? next
+          : getHomeScreenForRole(
+              canAccessRole(role, navCtx)
+                ? role
+                : resolveAuthorizedRoles(navCtx)[0] || 'customer'
+            );
+
+    if (safeNext !== next) {
+      const targetRoleReq: UserRole =
+        next === 'admin-dashboard'
+          ? 'admin'
+          : next.startsWith('distributor-')
+            ? 'distributor'
+            : 'retailer';
+      setAccessDeniedEval(evaluateUrlAccess({ requiredRole: targetRoleReq, targetScreen: next, rawPath: `/${next}` }, navCtx));
+      setScreen('access-denied');
+      setMobileMenuOpen(false);
+      setShowNotifDropdown(false);
+      window.scrollTo(0, 0);
+      return;
+    }
+
+    setAccessDeniedEval(null);
+    if (safeNext !== 'add-material') {
       setEditingMaterial(null);
     }
-    setHistory((prev) => (screen !== next ? [...prev.slice(-8), screen] : prev));
-    setScreen(next);
+    setHistory((prev) => (screen !== safeNext ? [...prev.slice(-8), screen] : prev));
+    setScreen(safeNext);
     setMobileMenuOpen(false);
     setShowNotifDropdown(false);
     window.scrollTo(0, 0);
@@ -2415,16 +2606,17 @@ export default function App() {
         isHi ? 'प्रमाणीकरण टोकन जाँच का समय समाप्त हो गया।' : 'Authentication token check timed out.'
       );
 
-      if (selectedRole === 'admin') {
-        if (user.email?.toLowerCase() !== ADMIN_EMAIL.toLowerCase() || !user.emailVerified) {
-          const msg = t('auth.adminRestricted', { email: ADMIN_EMAIL });
-          showToast(msg);
-          throw new Error(msg);
-        }
+      const isOwnerAccount = isVerifiedOwnerAdmin(user.email, user.emailVerified, ADMIN_EMAIL);
+
+      // Verified Owner signing in via Admin Console opens Admin Dashboard directly;
+      // signing in via any other login option opens the 4-option Owner role selector.
+      if (isOwnerAccount) {
+        setStoredAccountRole('admin');
+        setAccessDeniedEval(null);
         writeBootHint(user.uid, { role: 'admin' });
         setRole('admin');
         setHistory([]);
-        setScreen('admin-dashboard');
+        setScreen(selectedRole === 'admin' ? 'admin-dashboard' : 'role-select');
         void initializeAndSyncFcmToken({
           uid: user.uid,
           role: 'admin',
@@ -2440,19 +2632,11 @@ export default function App() {
         return;
       }
 
-      // Request permission & sync FCM token non-blockingly during login
-      void initializeAndSyncFcmToken({
-        uid: user.uid,
-        role: selectedRole,
-        userName: user.displayName || user.email || undefined,
-        email: user.email || undefined,
-        requestPermissionIfDefault: true,
-      })
-        .then((syncRes) => {
-          setFcmSyncStatus(syncRes);
-          return getFcmClientDiagnostics().then(setFcmDiagnostics);
-        })
-        .catch(() => undefined);
+      if (selectedRole === 'admin') {
+        const msg = t('auth.adminRestricted', { email: ADMIN_EMAIL });
+        showToast(msg);
+        throw new Error(msg);
+      }
 
       const existing = await withTimeout(
         getUserProfile(user.uid),
@@ -2461,85 +2645,11 @@ export default function App() {
           ? 'फ़ायरबेस फ़ायरस्टोर से जुड़ने में असमर्थ। कृपया इंटरनेट जांचें और पुनः प्रयास करें।'
           : 'Unable to connect to Firebase Firestore. Please check your internet connection and retry.'
       );
-      if (!existing) {
-        const initialMobile = verifiedPhone || user.phoneNumber || '';
-        const initialEmail = user.email || '';
-        const initialName =
-          user.displayName ||
-          (selectedRole === 'retailer'
-            ? t('nav.retailer')
-            : selectedRole === 'distributor'
-              ? t('nav.distributor')
-              : t('nav.customer'));
 
-        await saveUserProfile(user.uid, {
-          role: selectedRole,
-          fullName: initialName,
-          mobile: initialMobile,
-          email: initialEmail,
-          preferredLanguage: language,
-          lat: customerProfile.lat || 0,
-          lng: customerProfile.lng || 0,
-          locationConfirmed: Boolean(customerProfile.locationConfirmed),
-        });
-
-        if (selectedRole === 'customer') {
-          setCustomerProfile((prev) => ({
-            ...prev,
-            fullName: initialName,
-            mobile: initialMobile || prev.mobile,
-            email: initialEmail || prev.email,
-          }));
-        } else if (selectedRole === 'retailer') {
-          setRetailerProfile((prev) => ({
-            ...prev,
-            fullName: initialName,
-            mobile: initialMobile || prev.mobile,
-            email: initialEmail || prev.email,
-          }));
-        }
-      } else {
-        syncLanguageFromProfile(existing.preferredLanguage);
-        if (selectedRole === 'customer') {
-          setCustomerProfile((prev) => ({
-            ...prev,
-            fullName: existing.fullName || user.displayName || prev.fullName,
-            mobile: verifiedPhone || existing.mobile || user.phoneNumber || prev.mobile,
-            email: existing.email || user.email || prev.email,
-            villageLocality: existing.villageLocality || prev.villageLocality,
-            town: existing.town || prev.town,
-            city: existing.city || prev.city,
-            district: existing.district || prev.district,
-            tehsil: existing.tehsil || prev.tehsil,
-            state: existing.state || prev.state,
-            address: existing.address || prev.address,
-            pincode: existing.pincode || prev.pincode,
-            lat: existing.lat || prev.lat,
-            lng: existing.lng || prev.lng,
-            locationConfirmed: existing.locationConfirmed,
-            photoUrl: existing.photoUrl || prev.photoUrl || '',
-          }));
-        }
-        if (verifiedPhone && !existing.mobile) {
-          await saveUserProfile(user.uid, {
-            role: selectedRole,
-            fullName: existing.fullName,
-            mobile: verifiedPhone,
-            email: existing.email || user.email || '',
-            address: existing.address,
-            city: existing.city,
-            pincode: existing.pincode,
-            lat: existing.lat,
-            lng: existing.lng,
-            locationConfirmed: existing.locationConfirmed,
-            shopId: existing.shopId,
-            distributorId: existing.distributorId,
-          });
-        }
-      }
-
-      let ownedDist: Distributor | null = null;
-      if (selectedRole === 'distributor') {
+      // Always verify actual owned Retailer shop & Distributor records before granting any business role.
+      let ownedDist: Distributor | null =
+        distributors.find((d) => d.ownerUid === user.uid) ?? ownedDistributor ?? null;
+      if (!ownedDist && (selectedRole === 'distributor' || existing?.role === 'distributor' || existing?.distributorId)) {
         try {
           ownedDist = await withTimeout(
             getDistributorByOwnerUid(user.uid),
@@ -2549,21 +2659,14 @@ export default function App() {
         } catch {
           ownedDist = null;
         }
-        if (ownedDist) {
-          setOwnedDistributor(ownedDist);
-          if (existing && !existing.distributorId) {
-            void saveUserProfile(user.uid, {
-              ...existing,
-              role: 'distributor',
-              distributorId: ownedDist.id,
-            }).catch(() => undefined);
-          }
-        }
+      }
+      if (ownedDist) {
+        setOwnedDistributor(ownedDist);
       }
 
       let ownedShop: Shop | null =
         shops.find((s) => s.ownerUid === user.uid) ?? null;
-      if (selectedRole === 'retailer' && !ownedShop) {
+      if (!ownedShop && (selectedRole === 'retailer' || existing?.role === 'retailer' || existing?.shopId)) {
         try {
           ownedShop = await withTimeout(
             getShopByOwnerUid(user.uid),
@@ -2575,7 +2678,83 @@ export default function App() {
         }
       }
 
-      if (selectedRole === 'retailer' && ownedShop) {
+      const existingStoredRole: UserRole =
+        existing?.role === 'retailer' || existing?.role === 'distributor'
+          ? existing.role
+          : 'customer';
+      const resolvedPersistedRole = resolvePersistableProfileRole(
+        existingStoredRole,
+        ownedShop,
+        ownedDist
+      );
+
+      if (!existing) {
+        const initialMobile = verifiedPhone || user.phoneNumber || '';
+        const initialEmail = user.email || '';
+        const initialName = user.displayName || t('nav.customer');
+
+        // Brand-new users ALWAYS start as 'customer' until KYC registration creates their shop/distributor.
+        await saveUserProfile(user.uid, {
+          role: 'customer',
+          fullName: initialName,
+          mobile: initialMobile,
+          email: initialEmail,
+          preferredLanguage: language,
+          lat: customerProfile.lat || 0,
+          lng: customerProfile.lng || 0,
+          locationConfirmed: Boolean(customerProfile.locationConfirmed),
+        });
+        setCustomerProfile((prev) => ({
+          ...prev,
+          fullName: initialName,
+          mobile: initialMobile || prev.mobile,
+          email: initialEmail || prev.email,
+        }));
+        if (selectedRole === 'retailer') {
+          setRetailerProfile((prev) => ({
+            ...prev,
+            fullName: initialName,
+            mobile: initialMobile || prev.mobile,
+            email: initialEmail || prev.email,
+          }));
+        }
+      } else {
+        syncLanguageFromProfile(existing.preferredLanguage);
+        setCustomerProfile((prev) => ({
+          ...prev,
+          fullName: existing.fullName || user.displayName || prev.fullName,
+          mobile: verifiedPhone || existing.mobile || user.phoneNumber || prev.mobile,
+          email: existing.email || user.email || prev.email,
+          villageLocality: existing.villageLocality || prev.villageLocality,
+          town: existing.town || prev.town,
+          city: existing.city || prev.city,
+          district: existing.district || prev.district,
+          tehsil: existing.tehsil || prev.tehsil,
+          state: existing.state || prev.state,
+          address: existing.address || prev.address,
+          pincode: existing.pincode || prev.pincode,
+          lat: existing.lat || prev.lat,
+          lng: existing.lng || prev.lng,
+          locationConfirmed: existing.locationConfirmed,
+          photoUrl: existing.photoUrl || prev.photoUrl || '',
+        }));
+
+        // Never overwrite existing.role when syncing phone / shopId / distributorId.
+        const needsPhoneSync = Boolean(verifiedPhone && !existing.mobile);
+        const needsDistLink = Boolean(ownedDist && !existing.distributorId);
+        const needsShopLink = Boolean(ownedShop && !existing.shopId);
+        if (needsPhoneSync || needsDistLink || needsShopLink) {
+          void saveUserProfile(user.uid, {
+            ...existing,
+            role: resolvedPersistedRole,
+            mobile: verifiedPhone || existing.mobile,
+            shopId: ownedShop?.id || existing.shopId,
+            distributorId: ownedDist?.id || existing.distributorId,
+          }).catch(() => undefined);
+        }
+      }
+
+      if (ownedShop) {
         setActiveRetailerShopId(ownedShop.id);
         setRetailerProfile((prev) => ({
           ...prev,
@@ -2607,42 +2786,119 @@ export default function App() {
           deliveryBaseFee: ownedShop.deliveryBaseFee,
           deliveryExtraPerKm: ownedShop.deliveryExtraPerKm,
         }));
-        if (existing && !existing.shopId) {
-          void saveUserProfile(user.uid, {
-            ...existing,
-            role: 'retailer',
-            shopId: ownedShop.id,
-          }).catch(() => undefined);
-        }
-      } else if (selectedRole === 'retailer' && !existing?.shopId) {
+      } else {
         setActiveRetailerShopId('');
       }
 
+      const resolution = resolvePostLoginRole(selectedRole, {
+        isAuthorizedAdmin: false,
+        storedAccountRole: resolvedPersistedRole,
+        ownedShop,
+        ownedDistributor: ownedDist,
+        hasExistingProfile: Boolean(existing),
+        locationConfirmed: Boolean(existing?.locationConfirmed),
+      });
+
+      setStoredAccountRole(resolvedPersistedRole);
       writeBootHint(user.uid, {
-        role: selectedRole,
+        role: resolution.targetRole,
         shopId: ownedShop?.id || existing?.shopId,
         distributorId: ownedDist?.id || existing?.distributorId,
       });
-      setRole(selectedRole);
+      setRole(resolution.targetRole);
       setHistory([]);
-      if (pendingSharedTargetRef.current?.shopId) {
+
+      // Sync FCM token using the verified authorized role (never a spoofed login selection).
+      void initializeAndSyncFcmToken({
+        uid: user.uid,
+        role: resolution.targetRole,
+        userName: user.displayName || user.email || undefined,
+        email: user.email || undefined,
+        requestPermissionIfDefault: true,
+      })
+        .then((syncRes) => {
+          setFcmSyncStatus(syncRes);
+          return getFcmClientDiagnostics().then(setFcmDiagnostics);
+        })
+        .catch(() => undefined);
+
+      if (resolution.deniedPortal === 'retailer') {
+        showToast(
+          isHi
+            ? resolution.needsRegistrationPortal === 'retailer'
+              ? 'यह खाता अभी स्वीकृत विक्रेता (Retailer) नहीं है। केवल Customer Mode खुला है।'
+              : 'Distributor खाते को Retailer Mode की अनुमति नहीं है।'
+            : resolution.needsRegistrationPortal === 'retailer'
+              ? 'This account is not an approved Retailer. Opened Customer Mode only.'
+              : 'Distributor accounts do not have access to Retailer Mode.'
+        );
+      } else if (resolution.deniedPortal === 'distributor') {
+        showToast(
+          isHi
+            ? resolution.needsRegistrationPortal === 'distributor'
+              ? 'यह खाता अभी स्वीकृत वितरक (Distributor) नहीं है। केवल Customer Mode खुला है।'
+              : 'Retailer खाते को Distributor Mode की अनुमति नहीं है।'
+            : resolution.needsRegistrationPortal === 'distributor'
+              ? 'This account is not an approved Distributor. Opened Customer Mode only.'
+              : 'Retailer accounts do not have access to Distributor Mode.'
+        );
+      } else if (resolution.pendingApprovalPortal === 'retailer') {
+        showToast(
+          isHi
+            ? 'आपकी दुकान का KYC सत्यापन लंबित है। Admin स्वीकृति के बाद Retailer Dashboard खुलेगा।'
+            : 'Your shop KYC approval is pending. Retailer Dashboard unlocks after Admin approval.'
+        );
+      } else if (resolution.pendingApprovalPortal === 'distributor') {
+        showToast(
+          isHi
+            ? 'आपका Distributor KYC सत्यापन लंबित है। Admin स्वीकृति के बाद Distributor Dashboard खुलेगा।'
+            : 'Your Distributor KYC approval is pending. Distributor Dashboard unlocks after Admin approval.'
+        );
+      }
+
+      // Cross-check server-side authorization capabilities non-blockingly using Firebase ID token.
+      void user
+        .getIdToken(false)
+        .then((idToken) =>
+          fetch(resolveApiUrl('/api/auth/session-capabilities'), {
+            headers: { Authorization: `Bearer ${idToken}` },
+          })
+        )
+        .then((res) => (res.ok ? res.json() : null))
+        .then((caps) => {
+          if (caps && caps.isOwnerAdmin === true) {
+            setStoredAccountRole('admin');
+          }
+        })
+        .catch(() => undefined);
+
+      setAccessDeniedEval(null);
+      const pendingUrlAfterLogin = requestedUrlTargetRef.current;
+      if (pendingUrlAfterLogin) {
+        requestedUrlTargetRef.current = null;
+        const postLoginCtx = {
+          isAuthorizedAdmin: false,
+          storedAccountRole: resolvedPersistedRole,
+          ownedShop,
+          ownedDistributor: ownedDist,
+        };
+        const evalRes = evaluateUrlAccess(pendingUrlAfterLogin, postLoginCtx);
+        if (!evalRes.allowed) {
+          setAccessDeniedEval(evalRes);
+          setScreen('access-denied');
+          return;
+        }
+        setRole(evalRes.requiredRole);
+        setScreen(evalRes.targetScreen);
+        return;
+      }
+
+      if (pendingSharedTargetRef.current?.shopId && !resolution.needsRegistrationPortal && !resolution.pendingApprovalPortal && !resolution.showRoleSelector) {
         setSelectedShopId(pendingSharedTargetRef.current.shopId);
         setDirectoryBrowseMode(true);
         setScreen('shop-details');
-      } else if (selectedRole === 'distributor') {
-        if (ownedDist || existing?.distributorId) {
-          setScreen('distributor-dashboard');
-        } else {
-          setScreen('distributor-register');
-        }
-      } else if (selectedRole === 'retailer') {
-        if (ownedShop || existing?.shopId) {
-          setScreen('home');
-        } else {
-          setScreen('retailer-register');
-        }
       } else {
-        setScreen(existing?.locationConfirmed ? 'home' : 'nearby-shops');
+        setScreen(resolution.targetScreen);
       }
     } finally {
       authTransitionInFlightRef.current = false;
@@ -2659,6 +2915,8 @@ export default function App() {
     seenNotifIdsRef.current.clear();
     foregroundAlertCacheRef.current.clear();
     setRole('customer');
+    setStoredAccountRole('customer');
+    setAccessDeniedEval(null);
     setCustomerProfile(EMPTY_CUSTOMER_PROFILE);
     setRetailerProfile(EMPTY_RETAILER_PROFILE);
     setOwnedDistributor(null);
@@ -2709,6 +2967,85 @@ export default function App() {
     }
     return undefined;
   }, [shops, activeRetailerShopId, authUser, isAuthorizedAdmin]);
+
+  const roleAuthContext = useMemo(
+    () => ({
+      isAuthorizedAdmin,
+      storedAccountRole,
+      ownedShop: authUser ? shops.find((s) => s.ownerUid === authUser.uid) ?? null : null,
+      ownedDistributor: myDistributor,
+    }),
+    [isAuthorizedAdmin, storedAccountRole, authUser, shops, myDistributor]
+  );
+
+  const authorizedRoles = useMemo(
+    () => resolveAuthorizedRoles(roleAuthContext),
+    [roleAuthContext]
+  );
+
+  const handleSwitchPortalMode = (targetRole: UserRole) => {
+    if (!canAccessRole(targetRole, roleAuthContext)) {
+      showToast(
+        targetRole === 'admin'
+          ? t('auth.adminRestricted', { email: ADMIN_EMAIL })
+          : isHi
+            ? 'यह मोड आपके खाते के लिए स्वीकृत नहीं है।'
+            : 'This mode is not authorized for your account.'
+      );
+      return;
+    }
+    setAccessDeniedEval(null);
+    setRole(targetRole);
+    setMobileMenuOpen(false);
+    setShowNotifDropdown(false);
+    setHistory([]);
+    if (authUser) {
+      writeBootHint(authUser.uid, {
+        role: targetRole,
+        shopId: myRetailerShop?.id || activeRetailerShopId || undefined,
+        distributorId: myDistributor?.id || undefined,
+      });
+    }
+    if (targetRole === 'admin') {
+      setScreen('admin-dashboard');
+    } else if (targetRole === 'distributor') {
+      setScreen(myDistributor || isAuthorizedAdmin ? 'distributor-dashboard' : 'distributor-register');
+    } else if (
+      targetRole === 'retailer' &&
+      !isAuthorizedAdmin &&
+      !myRetailerShop &&
+      !activeRetailerShopId &&
+      !shopsLoading
+    ) {
+      setScreen('retailer-register');
+    } else {
+      setScreen('home');
+    }
+  };
+
+  // Guard client-side URL / hash navigation against unauthorized dashboard paths
+  useEffect(() => {
+    if (!authUser || typeof window === 'undefined') return;
+    const handleLocationGuard = () => {
+      const target = parseRequestedDashboardFromLocation(window.location);
+      if (!target) return;
+      const evalRes = evaluateUrlAccess(target, roleAuthContext);
+      if (!evalRes.allowed) {
+        setAccessDeniedEval(evalRes);
+        setScreen('access-denied');
+      } else {
+        setAccessDeniedEval(null);
+        setRole(evalRes.requiredRole);
+        setScreen(evalRes.targetScreen);
+      }
+    };
+    window.addEventListener('hashchange', handleLocationGuard);
+    window.addEventListener('popstate', handleLocationGuard);
+    return () => {
+      window.removeEventListener('hashchange', handleLocationGuard);
+      window.removeEventListener('popstate', handleLocationGuard);
+    };
+  }, [authUser, roleAuthContext]);
 
   // Sync cart line items whenever a shop's live materials update from Firestore
   const syncCartWithLiveMaterials = (shopId: string, liveItems: MaterialItem[]) => {
@@ -3348,8 +3685,13 @@ export default function App() {
     if (authUser) {
       writeLocalCustomerLocation(authUser.uid, cleanNextProfile);
       try {
+        const persistedRole = resolvePersistableProfileRole(
+          storedAccountRole,
+          roleAuthContext.ownedShop,
+          roleAuthContext.ownedDistributor
+        );
         await saveUserProfile(authUser.uid, {
-          role: role === 'retailer' ? 'retailer' : 'customer',
+          role: persistedRole,
           fullName: cleanNextProfile.fullName || authUser.displayName || 'Customer',
           mobile: cleanNextProfile.mobile || authUser.phoneNumber || '',
           email: cleanNextProfile.email || authUser.email || '',
@@ -3765,7 +4107,20 @@ export default function App() {
       ],
     };
 
-    const resolvedOrderId = (await createOrderAndNotifyRetailer(newOrder)) || newId;
+    const firstCartItem = cart[0];
+    const firstCartMaterial = firstCartItem
+      ? (selectedShop.materials || []).find((m) => m.id === firstCartItem.materialId)
+      : undefined;
+    const firstOrderImageUrl =
+      firstCartItem?.variantPhotoUrl ||
+      firstCartMaterial?.photoUrl ||
+      firstCartMaterial?.photoUrls?.[0] ||
+      undefined;
+    const resolvedOrderId =
+      (await createOrderAndNotifyRetailer(newOrder, {
+        imageUrl: firstOrderImageUrl,
+        productName: firstCartItem?.name || newOrder.items[0]?.name,
+      })) || newId;
     setCart([]);
 
     if (paymentMethod === 'stripe') {
@@ -4154,7 +4509,7 @@ export default function App() {
     />
   ) : null;
 
-  // Require login on protected screens
+  // Require login and enforce strict role authorization on protected screens
   const activeScreen: AppScreen =
     !authUser &&
     screen !== 'welcome' &&
@@ -4162,15 +4517,71 @@ export default function App() {
     screen !== 'retailer-register' &&
     screen !== 'distributor-register'
       ? 'welcome'
-      : role === 'distributor' && screen === 'home'
-        ? 'distributor-dashboard'
-        : screen;
+      : screen === 'welcome' ||
+          screen === 'customer-register' ||
+          screen === 'retailer-register' ||
+          screen === 'distributor-register' ||
+          screen === 'access-denied'
+        ? screen
+        : resolveSafeScreenForRole(screen, role, roleAuthContext);
+
+  if (activeScreen === 'role-select' && authUser && authorizedRoles.length > 1) {
+    return (
+      <>
+        <RoleSelectionScreen
+          authorizedRoles={authorizedRoles}
+          userName={
+            customerProfile.fullName ||
+            retailerProfile.fullName ||
+            myDistributor?.fullName ||
+            authUser.displayName ||
+            authUser.email ||
+            'User'
+          }
+          userIdentifier={authUser.email || authUser.phoneNumber || ''}
+          onSelectRole={(chosenRole) => handleSwitchPortalMode(chosenRole)}
+          onSignOut={handleSignOut}
+        />
+        {languageSelectorModal}
+        {toastMsg && (
+          <div className="fixed bottom-6 right-4 z-50 bg-slate-900 text-white text-xs sm:text-sm font-semibold px-4 py-3 rounded-2xl shadow-xl border border-slate-700 max-w-sm">
+            {toastMsg}
+          </div>
+        )}
+      </>
+    );
+  }
+
+  if (activeScreen === 'access-denied' && authUser && accessDeniedEval) {
+    return (
+      <>
+        <AccessDeniedView
+          evaluation={accessDeniedEval}
+          hasMultipleModes={authorizedRoles.length > 1}
+          onGoHome={() => {
+            setAccessDeniedEval(null);
+            const fallbackRole: UserRole = canAccessRole(role, roleAuthContext)
+              ? role
+              : authorizedRoles[0] || 'customer';
+            setRole(fallbackRole);
+            setScreen(getHomeScreenForRole(fallbackRole));
+          }}
+          onOpenRoleSelector={() => {
+            setAccessDeniedEval(null);
+            setScreen(authorizedRoles.length > 1 ? 'role-select' : 'home');
+          }}
+        />
+        {languageSelectorModal}
+      </>
+    );
+  }
 
   if (activeScreen === 'welcome') {
     return (
       <>
         <WelcomeScreen
           adminEmail={ADMIN_EMAIL}
+          isAuthorizedAdmin={isAuthorizedAdmin}
           currentAuthEmail={authUser?.email ?? null}
           currentAuthPhone={authUser?.phoneNumber ?? null}
           currentAuthVerified={Boolean(
@@ -4184,10 +4595,7 @@ export default function App() {
           onSignOutSession={handleSignOut}
           onGoCustomerRegister={() => navigate('customer-register')}
           onGoRetailerRegister={() => navigate('retailer-register')}
-          onGoDistributorRegister={() => {
-            setRole('distributor');
-            navigate('distributor-register');
-          }}
+          onGoDistributorRegister={() => navigate('distributor-register')}
         />
         {languageSelectorModal}
         {toastMsg && (
@@ -4488,7 +4896,7 @@ export default function App() {
                 });
 
                 clearStableDraftId(shopDraftScope);
-                writeBootHint(user.uid, { role: 'retailer', shopId: newShopId });
+                writeBootHint(user.uid, { role: 'customer', shopId: newShopId });
                 const createdShop: Shop = {
                   ...newShopPayload,
                   distanceKm: 0,
@@ -4499,10 +4907,16 @@ export default function App() {
                 setRetailerProfile(updated);
                 setActiveRetailerShopId(newShopId);
                 setSelectedShopId(newShopId);
-                setRole('retailer');
+                setStoredAccountRole('retailer');
+                // Pending Retailer must stay in Customer Mode until Admin approves the shop.
+                setRole('customer');
                 setHistory([]);
                 setScreen('home');
-                showToast(t('reg.ret.savedToast', { shopName: updated.shopName }));
+                showToast(
+                  isHi
+                    ? `${updated.shopName} पंजीकृत हो गई! एडमिन स्वीकृति के बाद Retailer Dashboard खुलेगा।`
+                    : `${updated.shopName} submitted! Retailer Dashboard will unlock after Admin approval.`
+                );
               } finally {
                 authTransitionInFlightRef.current = false;
               }
@@ -4583,22 +4997,28 @@ export default function App() {
                   distributorId: distRecord.id,
                 });
 
-                writeBootHint(user.uid, { role: 'distributor', distributorId: distRecord.id });
+                const keepApprovedDist = !isNew && isApprovedActiveDistributor(distRecord);
+                writeBootHint(user.uid, {
+                  role: keepApprovedDist ? 'distributor' : 'customer',
+                  distributorId: distRecord.id,
+                });
                 setOwnedDistributor(distRecord);
                 setDistributors((prev) => [
                   distRecord,
                   ...prev.filter((d) => d.id !== distRecord.id),
                 ]);
-                setRole('distributor');
+                setStoredAccountRole('distributor');
+                // Pending Distributor must stay in Customer Mode until Admin approves the account.
+                setRole(keepApprovedDist ? 'distributor' : 'customer');
                 setHistory([]);
-                setScreen('distributor-dashboard');
+                setScreen(keepApprovedDist ? 'distributor-dashboard' : 'home');
                 showToast(
                   isHi
                     ? `${distRecord.companyName} (${distRecord.district}) सहेजा गया! ${
-                        isNew ? 'प्रशासक केवाईसी स्वीकृति लंबित है।' : ''
+                        keepApprovedDist ? '' : 'एडमिन स्वीकृति के बाद Distributor Dashboard खुलेगा।'
                       }`
                     : `${distRecord.companyName} (${distRecord.district}) saved! ${
-                        isNew ? 'Pending Admin KYC Approval.' : ''
+                        keepApprovedDist ? '' : 'Distributor Dashboard will unlock after Admin approval.'
                       }`
                 );
               } finally {
@@ -4649,6 +5069,8 @@ export default function App() {
     'distributor-orders': t('nav.distributorOrders'),
     'distributor-profile': t('nav.distributorProfile'),
     'retailer-distributors': t('dist.marketTitle'),
+    'role-select': isHi ? 'डैशबोर्ड चुनें' : 'Choose Dashboard',
+    'access-denied': isHi ? 'पहुंच अस्वीकृत' : 'Access Denied',
   };
 
   const isTopTabScreen = [
@@ -4713,66 +5135,45 @@ export default function App() {
         </div>
 
         {/* Role Switcher */}
-        <div
-          className={`p-3 border-b ${
-            role === 'distributor' ? 'border-[#EAF3FF]' : 'border-slate-100'
-          }`}
-        >
+        {authorizedRoles.length > 1 && (
           <div
-            className={`text-[11px] font-bold px-2 mb-1.5 ${
-              role === 'distributor' ? 'text-[#1565C0]' : 'text-slate-400'
+            className={`p-3 border-b ${
+              role === 'distributor' ? 'border-[#EAF3FF]' : 'border-slate-100'
             }`}
           >
-            {t('nav.portalMode')}
+            <div
+              className={`text-[11px] font-bold px-2 mb-1.5 ${
+                role === 'distributor' ? 'text-[#1565C0]' : 'text-slate-400'
+              }`}
+            >
+              {t('nav.portalMode')}
+            </div>
+            <div
+              className={`grid grid-cols-2 gap-1 p-1 rounded-xl ${
+                role === 'distributor' ? 'bg-[#EAF3FF]' : 'bg-slate-100'
+              }`}
+            >
+              {authorizedRoles.map((r) => (
+                <button
+                  key={r}
+                  type="button"
+                  onClick={() => handleSwitchPortalMode(r)}
+                  className={`py-1.5 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
+                    role === r
+                      ? role === 'distributor'
+                        ? 'bg-gradient-to-r from-[#1565C0] to-[#0D47A1] text-white shadow-xs'
+                        : 'bg-[#2800B8] text-white shadow-xs'
+                      : role === 'distributor'
+                        ? 'text-[#172B4D]/75 hover:text-[#0D47A1]'
+                        : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {translateRoleLabel(r, language)}
+                </button>
+              ))}
+            </div>
           </div>
-          <div
-            className={`grid grid-cols-2 gap-1 p-1 rounded-xl ${
-              role === 'distributor' ? 'bg-[#EAF3FF]' : 'bg-slate-100'
-            }`}
-          >
-            {(isAuthorizedAdmin
-              ? (['customer', 'retailer', 'distributor', 'admin'] as const)
-              : (['customer', 'retailer', 'distributor'] as const)
-            ).map((r) => (
-              <button
-                key={r}
-                type="button"
-                onClick={() => {
-                  if (r === 'admin' && !isAuthorizedAdmin) {
-                    showToast(t('auth.adminRestricted', { email: ADMIN_EMAIL }));
-                    return;
-                  }
-                  setRole(r);
-                  if (r === 'admin') {
-                    setScreen('admin-dashboard');
-                  } else if (r === 'distributor') {
-                    setScreen(myDistributor ? 'distributor-dashboard' : 'distributor-register');
-                  } else if (
-                    r === 'retailer' &&
-                    !myRetailerShop &&
-                    !activeRetailerShopId &&
-                    !shopsLoading
-                  ) {
-                    setScreen('retailer-register');
-                  } else {
-                    setScreen('home');
-                  }
-                }}
-                className={`py-1.5 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
-                  role === r
-                    ? role === 'distributor'
-                      ? 'bg-gradient-to-r from-[#1565C0] to-[#0D47A1] text-white shadow-xs'
-                      : 'bg-[#2800B8] text-white shadow-xs'
-                    : role === 'distributor'
-                      ? 'text-[#172B4D]/75 hover:text-[#0D47A1]'
-                      : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                {translateRoleLabel(r, language)}
-              </button>
-            ))}
-          </div>
-        </div>
+        )}
 
         <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
           {role === 'admin' ? (
@@ -5167,78 +5568,143 @@ export default function App() {
                 }`}
               >
                 <div
-                  className={`flex items-center justify-between pb-2 border-b ${
+                  className={`flex items-center justify-between gap-2 pb-2 border-b ${
                     role === 'distributor' ? 'border-[#EAF3FF]' : 'border-slate-100'
                   }`}
                 >
-                  <span className="font-display font-bold text-xs">{t('nav.notifications')}</span>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const res = await handleEnablePushNotifications(true);
-                      if (!res) {
-                        const perm = await requestNotificationPermission();
-                        showToast(
-                          perm === 'granted'
-                            ? t('nav.pushEnabled')
-                            : t('nav.pushStatus', { perm })
-                        );
-                        return;
-                      }
-                      showToast(res.ok ? t('nav.pushEnabled') : res.message);
-                    }}
-                    className={`text-[11px] font-bold cursor-pointer ${
-                      role === 'distributor' ? 'text-[#1565C0]' : 'text-[#2800B8]'
-                    }`}
-                  >
-                    {fcmSyncStatus?.ok
-                      ? isHi
-                        ? 'पुश सक्रिय ✓'
-                        : 'Push Active ✓'
-                      : t('nav.enablePushAlerts')}
-                  </button>
+                  <span className="font-display font-bold text-xs">
+                    {t('nav.notifications')}
+                    {notifications.length > 0 && (
+                      <span className="ml-1 text-[10px] font-semibold text-slate-400">
+                        ({notifications.length})
+                      </span>
+                    )}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    {notifications.length > 0 && (
+                      <button
+                        type="button"
+                        disabled={clearingNotifs}
+                        onClick={() => void handleClearAllNotifications()}
+                        className="inline-flex items-center gap-1 text-[10px] font-bold text-rose-600 hover:text-rose-700 disabled:opacity-50 cursor-pointer"
+                        title={isHi ? 'सभी नोटिफिकेशन हटाएं (ऑर्डर सुरक्षित रहेंगे)' : 'Clear all notifications (orders remain safe)'}
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        {isHi ? 'सभी हटाएं' : 'Clear All'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const res = await handleEnablePushNotifications(true);
+                        if (!res) {
+                          const perm = await requestNotificationPermission();
+                          showToast(
+                            perm === 'granted'
+                              ? t('nav.pushEnabled')
+                              : t('nav.pushStatus', { perm })
+                          );
+                          return;
+                        }
+                        showToast(res.ok ? t('nav.pushEnabled') : res.message);
+                      }}
+                      className={`text-[11px] font-bold cursor-pointer ${
+                        role === 'distributor' ? 'text-[#1565C0]' : 'text-[#2800B8]'
+                      }`}
+                    >
+                      {fcmSyncStatus?.ok
+                        ? isHi
+                          ? 'पुश सक्रिय ✓'
+                          : 'Push Active ✓'
+                        : t('nav.enablePushAlerts')}
+                    </button>
+                  </div>
                 </div>
                 {notifications.length === 0 ? (
                   <p className="text-xs text-slate-500 py-3 text-center">
                     {t('nav.noNotifications')}
                   </p>
                 ) : (
-                  <div className="max-h-64 overflow-y-auto divide-y divide-slate-100">
-                    {notifications.slice(0, 8).map((n) => (
-                      <button
+                  <div className="max-h-72 overflow-y-auto divide-y divide-slate-100">
+                    {notifications.map((n) => (
+                      <div
                         key={n.id}
-                        type="button"
-                        onClick={async () => {
-                          if (!n.read) await markNotificationRead(n.id);
-                          setShowNotifDropdown(false);
-                          setPendingDeepLinkOrder({
-                            orderId: n.orderId || '',
-                            notifType: n.type,
-                            targetRole: activeFcmRole,
-                          });
-                        }}
-                        className={`w-full text-left py-2 px-1.5 rounded-lg hover:bg-slate-50 cursor-pointer ${
+                        className={`flex items-start gap-2 py-2 px-1.5 rounded-lg hover:bg-slate-50 ${
                           n.read
-                            ? 'opacity-70'
+                            ? 'opacity-75'
                             : role === 'distributor'
                               ? 'bg-[#EAF3FF]/70'
                               : 'bg-indigo-50/40'
                         }`}
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <span
-                            className={`font-bold text-xs truncate ${
-                              role === 'distributor' ? 'text-[#172B4D]' : 'text-slate-900'
-                            }`}
-                          >
-                            {n.title}
-                          </span>
-                          <span className="text-[10px] text-slate-400 shrink-0">
-                            {n.createdAtLabel === 'Just now' ? t('common.justNow') : n.createdAtLabel}
-                          </span>
-                        </div>
-                        <p className="text-[11px] text-slate-600 line-clamp-2 mt-0.5">{n.body}</p>
-                      </button>
+                        {n.imageUrl ? (
+                          <img
+                            src={n.imageUrl}
+                            alt={n.productName || n.title}
+                            onError={(e) => {
+                              e.currentTarget.onerror = null;
+                              e.currentTarget.src = '/pwa-192x192.png';
+                            }}
+                            className="w-11 h-11 rounded-lg object-cover shrink-0 border border-slate-200 bg-slate-100"
+                          />
+                        ) : (
+                          <div className="w-11 h-11 rounded-lg shrink-0 bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-400">
+                            <Bell className="w-4 h-4" />
+                          </div>
+                        )}
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            if (!n.read) await markNotificationRead(n.id);
+                            setShowNotifDropdown(false);
+                            setPendingDeepLinkOrder({
+                              orderId: n.orderId || '',
+                              notifType: n.type,
+                              targetRole: activeFcmRole,
+                            });
+                          }}
+                          className="flex-1 min-w-0 text-left cursor-pointer"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span
+                              className={`font-bold text-xs truncate ${
+                                role === 'distributor' ? 'text-[#172B4D]' : 'text-slate-900'
+                              }`}
+                            >
+                              {n.title}
+                            </span>
+                            <span className="text-[10px] text-slate-400 shrink-0">
+                              {n.createdAtLabel === 'Just now' ? t('common.justNow') : n.createdAtLabel}
+                            </span>
+                          </div>
+                          {(n.productName || n.orderType) && (
+                            <p className="text-[10px] font-semibold text-indigo-700 truncate mt-0.5">
+                              {n.orderType === 'retailer_to_distributor'
+                                ? isHi ? 'सप्लाई ऑर्डर' : 'Supply Order'
+                                : n.orderType === 'customer_to_retailer'
+                                  ? isHi ? 'कस्टमर ऑर्डर' : 'Customer Order'
+                                  : ''}
+                              {n.productName ? `${n.orderType ? ' · ' : ''}${n.productName}` : ''}
+                              {n.productQty ? ` × ${n.productQty}` : ''}
+                              {typeof n.productPrice === 'number' && n.productPrice > 0
+                                ? ` @ ₹${n.productPrice.toLocaleString('en-IN')}`
+                                : ''}
+                            </p>
+                          )}
+                          <p className="text-[11px] text-slate-600 line-clamp-2 mt-0.5">{n.body}</p>
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={isHi ? 'नोटिफिकेशन हटाएं' : 'Delete notification'}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleDeleteNotificationItem(n.id);
+                          }}
+                          className="p-1 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 shrink-0 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     ))}
                   </div>
                 )}
@@ -5361,65 +5827,130 @@ export default function App() {
 
                 {showNotifDropdown && (
                   <div className="lg:hidden absolute right-3 top-11 w-80 max-w-[92vw] bg-white rounded-2xl border border-slate-200 shadow-2xl p-3 space-y-2 z-50 text-slate-900">
-                    <div className="flex items-center justify-between pb-2 border-b border-slate-100">
-                      <span className="font-display font-bold text-xs">{t('nav.notifications')}</span>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          const res = await handleEnablePushNotifications(true);
-                          if (!res) {
-                            const perm = await requestNotificationPermission();
-                            showToast(
-                              perm === 'granted'
-                                ? t('nav.pushEnabled')
-                                : t('nav.pushStatus', { perm })
-                            );
-                            return;
-                          }
-                          showToast(res.ok ? t('nav.pushEnabled') : res.message);
-                        }}
-                        className="text-[11px] font-bold text-[#0B47B8] cursor-pointer"
-                      >
-                        {fcmSyncStatus?.ok
-                          ? isHi
-                            ? 'पुश सक्रिय ✓'
-                            : 'Push Active ✓'
-                          : t('nav.enablePushAlerts')}
-                      </button>
+                    <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
+                      <span className="font-display font-bold text-xs">
+                        {t('nav.notifications')}
+                        {notifications.length > 0 && (
+                          <span className="ml-1 text-[10px] font-semibold text-slate-400">
+                            ({notifications.length})
+                          </span>
+                        )}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        {notifications.length > 0 && (
+                          <button
+                            type="button"
+                            disabled={clearingNotifs}
+                            onClick={() => void handleClearAllNotifications()}
+                            className="inline-flex items-center gap-1 text-[10px] font-bold text-rose-600 hover:text-rose-700 disabled:opacity-50 cursor-pointer"
+                            title={isHi ? 'सभी नोटिफिकेशन हटाएं (ऑर्डर सुरक्षित रहेंगे)' : 'Clear all notifications (orders remain safe)'}
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            {isHi ? 'सभी हटाएं' : 'Clear All'}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const res = await handleEnablePushNotifications(true);
+                            if (!res) {
+                              const perm = await requestNotificationPermission();
+                              showToast(
+                                perm === 'granted'
+                                  ? t('nav.pushEnabled')
+                                  : t('nav.pushStatus', { perm })
+                              );
+                              return;
+                            }
+                            showToast(res.ok ? t('nav.pushEnabled') : res.message);
+                          }}
+                          className="text-[11px] font-bold text-[#0B47B8] cursor-pointer"
+                        >
+                          {fcmSyncStatus?.ok
+                            ? isHi
+                              ? 'पुश सक्रिय ✓'
+                              : 'Push Active ✓'
+                            : t('nav.enablePushAlerts')}
+                        </button>
+                      </div>
                     </div>
                     {notifications.length === 0 ? (
                       <p className="text-xs text-slate-500 py-3 text-center">
                         {t('nav.noNotifications')}
                       </p>
                     ) : (
-                      <div className="max-h-64 overflow-y-auto divide-y divide-slate-100">
-                        {notifications.slice(0, 8).map((n) => (
-                          <button
+                      <div className="max-h-72 overflow-y-auto divide-y divide-slate-100">
+                        {notifications.map((n) => (
+                          <div
                             key={n.id}
-                            type="button"
-                            onClick={async () => {
-                              if (!n.read) await markNotificationRead(n.id);
-                              setShowNotifDropdown(false);
-                              setPendingDeepLinkOrder({
-                                orderId: n.orderId || '',
-                                notifType: n.type,
-                                targetRole: activeFcmRole,
-                              });
-                            }}
-                            className={`w-full text-left py-2 px-1.5 rounded-lg hover:bg-slate-50 cursor-pointer ${
-                              n.read ? 'opacity-70' : 'bg-indigo-50/40'
+                            className={`flex items-start gap-2 py-2 px-1.5 rounded-lg hover:bg-slate-50 ${
+                              n.read ? 'opacity-75' : 'bg-indigo-50/40'
                             }`}
                           >
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="font-bold text-xs truncate text-slate-900">
-                                {n.title}
-                              </span>
-                              <span className="text-[10px] text-slate-400 shrink-0">
-                                {n.createdAtLabel === 'Just now' ? t('common.justNow') : n.createdAtLabel}
-                              </span>
-                            </div>
-                            <p className="text-[11px] text-slate-600 line-clamp-2 mt-0.5">{n.body}</p>
-                          </button>
+                            {n.imageUrl ? (
+                              <img
+                                src={n.imageUrl}
+                                alt={n.productName || n.title}
+                                onError={(e) => {
+                                  e.currentTarget.onerror = null;
+                                  e.currentTarget.src = '/pwa-192x192.png';
+                                }}
+                                className="w-11 h-11 rounded-lg object-cover shrink-0 border border-slate-200 bg-slate-100"
+                              />
+                            ) : (
+                              <div className="w-11 h-11 rounded-lg shrink-0 bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-400">
+                                <Bell className="w-4 h-4" />
+                              </div>
+                            )}
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                if (!n.read) await markNotificationRead(n.id);
+                                setShowNotifDropdown(false);
+                                setPendingDeepLinkOrder({
+                                  orderId: n.orderId || '',
+                                  notifType: n.type,
+                                  targetRole: activeFcmRole,
+                                });
+                              }}
+                              className="flex-1 min-w-0 text-left cursor-pointer"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-bold text-xs truncate text-slate-900">
+                                  {n.title}
+                                </span>
+                                <span className="text-[10px] text-slate-400 shrink-0">
+                                  {n.createdAtLabel === 'Just now' ? t('common.justNow') : n.createdAtLabel}
+                                </span>
+                              </div>
+                              {(n.productName || n.orderType) && (
+                                <p className="text-[10px] font-semibold text-indigo-700 truncate mt-0.5">
+                                  {n.orderType === 'retailer_to_distributor'
+                                    ? isHi ? 'सप्लाई ऑर्डर' : 'Supply Order'
+                                    : n.orderType === 'customer_to_retailer'
+                                      ? isHi ? 'कस्टमर ऑर्डर' : 'Customer Order'
+                                      : ''}
+                                  {n.productName ? `${n.orderType ? ' · ' : ''}${n.productName}` : ''}
+                                  {n.productQty ? ` × ${n.productQty}` : ''}
+                                  {typeof n.productPrice === 'number' && n.productPrice > 0
+                                    ? ` @ ₹${n.productPrice.toLocaleString('en-IN')}`
+                                    : ''}
+                                </p>
+                              )}
+                              <p className="text-[11px] text-slate-600 line-clamp-2 mt-0.5">{n.body}</p>
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={isHi ? 'नोटिफिकेशन हटाएं' : 'Delete notification'}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleDeleteNotificationItem(n.id);
+                              }}
+                              className="p-1 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 shrink-0 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
                         ))}
                       </div>
                     )}
@@ -5584,6 +6115,32 @@ export default function App() {
               </button>
             </div>
           )}
+
+          {/* Pending Retailer / Distributor KYC notice inside Customer Mode (no business dashboard unlocked yet) */}
+          {role === 'customer' &&
+            !isAuthorizedAdmin &&
+            ((roleAuthContext.ownedShop?.id && !isApprovedActiveRetailer(roleAuthContext.ownedShop)) ||
+              (roleAuthContext.ownedDistributor?.id &&
+                !isApprovedActiveDistributor(roleAuthContext.ownedDistributor))) && (
+              <div className="mb-4 px-4 py-3 rounded-2xl bg-amber-50 border border-amber-200 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-xs font-extrabold text-amber-900">
+                    {roleAuthContext.ownedShop?.id && !isApprovedActiveRetailer(roleAuthContext.ownedShop)
+                      ? isHi
+                        ? 'रिटेलर आवेदन समीक्षाधीन (एडमिन स्वीकृति लंबित)'
+                        : 'Retailer Application Pending Admin Approval'
+                      : isHi
+                        ? 'डिस्ट्रीब्यूटर आवेदन समीक्षाधीन (एडमिन स्वीकृति लंबित)'
+                        : 'Distributor Application Pending Admin Approval'}
+                  </p>
+                  <p className="text-[11px] text-amber-800 leading-snug">
+                    {isHi
+                      ? 'स्वीकृति मिलने तक आप कस्टमर मोड का उपयोग कर सकते हैं।'
+                      : 'You can use Customer Mode while Admin reviews your application.'}
+                  </p>
+                </div>
+              </div>
+            )}
           {authUser &&
             !pushBannerDismissed &&
             fcmDiagnostics?.isSupported &&
@@ -6026,7 +6583,11 @@ export default function App() {
                 setCustomerProfile(nextCustomer);
                 if (authUser) {
                   await saveUserProfile(authUser.uid, {
-                    role: 'customer',
+                    role: resolvePersistableProfileRole(
+                      storedAccountRole,
+                      roleAuthContext.ownedShop,
+                      roleAuthContext.ownedDistributor
+                    ),
                     fullName: nextCustomer.fullName,
                     mobile: nextCustomer.mobile,
                     email: nextCustomer.email,
@@ -6396,13 +6957,14 @@ export default function App() {
               distributors={distributors}
               orders={wholesaleOrders}
               highlightedOrderId={highlightedWholesaleOrderId}
-              onPlaceWholesaleOrder={async (order) => {
-                await createWholesaleOrderAndNotify(order);
+              onPlaceWholesaleOrder={async (order, notifMeta) => {
+                await createWholesaleOrderAndNotify(order, notifMeta);
                 showToast(
                   t('dist.wholesaleOrderSentToast', {
                     id: order.id,
                     company: order.distributorCompanyName,
-                  })
+                  }),
+                  notifMeta?.imageUrl
                 );
               }}
               onGoRegisterShop={() => navigate('retailer-register')}
@@ -6744,66 +7306,71 @@ export default function App() {
               </button>
             </div>
 
-            <div
-              className={`p-4 border-b ${
-                role === 'distributor' ? 'border-[#EAF3FF]' : 'border-slate-100'
-              }`}
-            >
-              <p
-                className={`text-xs font-bold mb-2 ${
-                  role === 'distributor' ? 'text-[#1565C0]' : 'text-slate-400'
+            {authorizedRoles.length > 1 && (
+              <div
+                className={`p-4 border-b ${
+                  role === 'distributor' ? 'border-[#EAF3FF]' : 'border-slate-100'
                 }`}
               >
-                {t('nav.switchPortal')}
-              </p>
-              <div className="grid grid-cols-2 gap-1.5">
-                {(isAuthorizedAdmin
-                  ? (['customer', 'retailer', 'distributor', 'admin'] as const)
-                  : (['customer', 'retailer', 'distributor'] as const)
-                ).map((r) => (
-                  <button
-                    key={r}
-                    type="button"
-                    onClick={() => {
-                      if (r === 'admin' && !isAuthorizedAdmin) {
-                        showToast(t('auth.adminRestricted', { email: ADMIN_EMAIL }));
-                        return;
-                      }
-                      setRole(r);
-                      setMobileMenuOpen(false);
-                      if (r === 'admin') {
-                        setScreen('admin-dashboard');
-                      } else if (r === 'distributor') {
-                        setScreen(myDistributor ? 'distributor-dashboard' : 'distributor-register');
-                      } else if (
-                        r === 'retailer' &&
-                        !myRetailerShop &&
-                        !activeRetailerShopId &&
-                        !shopsLoading
-                      ) {
-                        setScreen('retailer-register');
-                      } else {
-                        setScreen('home');
-                      }
-                    }}
-                    className={`py-2 rounded-xl text-xs font-bold cursor-pointer ${
-                      role === r
-                        ? role === 'distributor'
-                          ? 'bg-gradient-to-r from-[#1565C0] to-[#0D47A1] text-white'
-                          : 'bg-[#2800B8] text-white'
-                        : role === 'distributor'
-                          ? 'bg-[#EAF3FF] text-[#172B4D]'
-                          : 'bg-slate-100 text-slate-700'
-                    }`}
-                  >
-                    {translateRoleLabel(r, language)}
-                  </button>
-                ))}
+                <p
+                  className={`text-xs font-bold mb-2 ${
+                    role === 'distributor' ? 'text-[#1565C0]' : 'text-slate-400'
+                  }`}
+                >
+                  {t('nav.switchPortal')}
+                </p>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {authorizedRoles.map((r) => (
+                    <button
+                      key={r}
+                      type="button"
+                      onClick={() => handleSwitchPortalMode(r)}
+                      className={`py-2 rounded-xl text-xs font-bold cursor-pointer ${
+                        role === r
+                          ? role === 'distributor'
+                            ? 'bg-gradient-to-r from-[#1565C0] to-[#0D47A1] text-white'
+                            : 'bg-[#2800B8] text-white'
+                          : role === 'distributor'
+                            ? 'bg-[#EAF3FF] text-[#172B4D]'
+                            : 'bg-slate-100 text-slate-700'
+                      }`}
+                    >
+                      {translateRoleLabel(r, language)}
+                    </button>
+                  ))}
+                </div>
               </div>
-            </div>
+            )}
 
             <div className="flex-1 p-3 space-y-1 overflow-y-auto">
-              {role === 'distributor' ? (
+              {role === 'admin' ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => navigate('admin-dashboard')}
+                    className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-bold cursor-pointer transition-colors ${
+                      activeScreen === 'admin-dashboard'
+                        ? 'bg-[#2800B8] text-white shadow-xs'
+                        : 'text-slate-800 hover:bg-slate-100'
+                    }`}
+                  >
+                    <ShieldCheck className="w-4 h-4" />
+                    <span>{t('nav.adminConsole')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => navigate('track-order')}
+                    className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-bold cursor-pointer transition-colors ${
+                      activeScreen === 'track-order'
+                        ? 'bg-[#2800B8] text-white shadow-xs'
+                        : 'text-slate-800 hover:bg-slate-100'
+                    }`}
+                  >
+                    <Truck className="w-4 h-4" />
+                    <span>{t('nav.trackOrders')}</span>
+                  </button>
+                </>
+              ) : role === 'distributor' ? (
                 <>
                   {[
                     {
@@ -7054,10 +7621,21 @@ export default function App() {
         );
       })()}
 
-      {/* Subtle Toast Banner */}
+      {/* Subtle Toast Banner with optional corner product thumbnail */}
       {toastMsg && (
-        <div className="fixed bottom-20 lg:bottom-6 right-4 z-50 bg-slate-900 text-white text-xs sm:text-sm font-semibold px-4 py-3 rounded-2xl shadow-xl border border-slate-700 max-w-sm">
-          {toastMsg}
+        <div className="fixed bottom-20 lg:bottom-6 right-4 z-50 bg-slate-900 text-white text-xs sm:text-sm font-semibold px-3.5 py-2.5 rounded-2xl shadow-xl border border-slate-700 max-w-sm flex items-center gap-3">
+          {toastImageUrl && (
+            <img
+              src={toastImageUrl}
+              alt="Ordered product"
+              onError={(e) => {
+                e.currentTarget.onerror = null;
+                e.currentTarget.src = '/pwa-192x192.png';
+              }}
+              className="w-11 h-11 rounded-xl object-cover shrink-0 border border-white/20 bg-slate-800"
+            />
+          )}
+          <span className="flex-1 leading-snug">{toastMsg}</span>
         </div>
       )}
     </div>

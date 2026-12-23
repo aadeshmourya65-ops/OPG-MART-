@@ -123,10 +123,15 @@ function showOpmSwNotification(payloadData, fallbackNotif) {
 
   const targetUrl = buildDeepLinkUrl(orderId, notifType, targetRole, data.url);
   const tag = String(data.tag || buildSwNotificationTag(orderId, notifType));
+  const rawImage = String(data.imageUrl || notif.image || '').trim();
+  const safeImageUrl =
+    rawImage && /^https:\/\//i.test(rawImage) && rawImage.length <= 1500
+      ? rawImage
+      : '';
 
-  return self.registration.showNotification(title, {
+  const notifOptions = {
     body: body,
-    icon: '/pwa-192x192.png',
+    icon: safeImageUrl || '/pwa-192x192.png',
     badge: '/pwa-192x192.png',
     tag: tag,
     renotify: true,
@@ -146,9 +151,21 @@ function showOpmSwNotification(payloadData, fallbackNotif) {
       type: notifType,
       role: targetRole,
       url: targetUrl,
+      imageUrl: safeImageUrl,
+      orderType: String(data.orderType || ''),
+      senderName: String(data.senderName || ''),
+      productName: String(data.productName || ''),
+      productQty: String(data.productQty || ''),
+      productPrice: String(data.productPrice || ''),
+      totalAmount: String(data.totalAmount || ''),
       opmManaged: true,
     },
-  });
+  };
+  if (safeImageUrl) {
+    notifOptions.image = safeImageUrl;
+  }
+
+  return self.registration.showNotification(title, notifOptions);
 }
 
 // Register notificationclick BEFORE firebase-messaging-compat importScripts so single deep-link handler owns clicks cleanly

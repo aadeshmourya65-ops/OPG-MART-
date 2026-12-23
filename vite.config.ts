@@ -126,6 +126,7 @@ export default defineConfig(() => {
       },
     ],
     resolve: {
+      dedupe: ['react', 'react-dom'],
       alias: {
         '@': path.resolve(import.meta.dirname, '.'),
       },
@@ -165,11 +166,15 @@ export default defineConfig(() => {
         'react/jsx-dev-runtime',
         'react-dom',
         'react-dom/client',
+        '@vis.gl/react-google-maps',
+        '@zxing/browser',
+        '@zxing/library',
         'leaflet',
         'lucide-react',
         'firebase/app',
         'firebase/auth',
         'firebase/firestore',
+        'firebase/messaging',
         'firebase/performance',
         'firebase/storage',
       ],

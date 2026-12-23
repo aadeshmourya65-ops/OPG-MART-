@@ -41,6 +41,11 @@ import { normalizeCategoryIds, resolveCategoryLabels } from '../utils/districtMa
 import { isApprovedActiveDistributor, isApprovedActiveRetailer } from '../utils/businessRoleGuards';
 import { dispatchOrderPushNotification } from './fcmFirestoreService';
 import {
+  formatRichOrderNotificationBody,
+  sanitizeNotificationImageUrl,
+  sanitizePushImageUrl,
+} from '../utils/fcmHelpers';
+import {
   assertNoUndefinedDeep,
   buildWholesaleOrderFirestorePayload,
   buildWholesaleStatusUpdatePayload,
@@ -1212,7 +1217,10 @@ export async function fetchDistributorProducts(distributorId: string): Promise<D
   }
 }
 
-export async function createWholesaleOrderAndNotify(order: WholesaleOrder) {
+export async function createWholesaleOrderAndNotify(
+  order: WholesaleOrder,
+  notifMeta?: { imageUrl?: string; productName?: string }
+) {
   const safeOrderId = cleanId(order.id);
   const path = `wholesaleOrders/${safeOrderId}`;
   try {
@@ -1246,11 +1254,34 @@ export async function createWholesaleOrderAndNotify(order: WholesaleOrder) {
       }
     );
 
-    const preview = order.items.map((i) => `${i.name} × ${i.quantity}`).join(', ');
+    const firstWsItem = order.items[0];
     const notifId = cleanId(`notif_ws_${safeOrderId}_${Date.now()}`);
-    const notifTitle = cleanString(`New Wholesale Order ${safeOrderId}`, 118);
+    const notifImageUrl = sanitizeNotificationImageUrl(notifMeta?.imageUrl);
+    const pushImageUrl = sanitizePushImageUrl(notifMeta?.imageUrl);
+    const notifProductName = cleanString(
+      notifMeta?.productName || firstWsItem?.name || '',
+      138
+    );
+    const notifProductQty = cleanString(
+      firstWsItem ? `${firstWsItem.quantity} ${firstWsItem.unit || ''}`.trim() : '',
+      58
+    );
+    const notifProductPrice = Number(
+      firstWsItem?.finalPrice ?? firstWsItem?.wholesalePrice ?? 0
+    );
+    const notifTotalAmount = Number(order.totalAmount || 0);
+    const notifSenderName = cleanString(order.shopName || 'Retailer', 118);
+    const notifTitle = cleanString(`New Supply Order ${safeOrderId}`, 118);
     const notifBody = cleanString(
-      `${order.shopName || 'Retailer'} (${order.district || ''}): ${preview} · ₹${Number(order.totalAmount || 0).toLocaleString('en-IN')}`,
+      formatRichOrderNotificationBody({
+        orderType: 'retailer_to_distributor',
+        senderName: notifSenderName,
+        productName: notifProductName || undefined,
+        productQty: notifProductQty || undefined,
+        productPrice: notifProductPrice > 0 ? notifProductPrice : undefined,
+        totalAmount: notifTotalAmount,
+        extra: order.district || undefined,
+      }),
       295
     );
     const notifPayload = stripUndefinedDeep({
@@ -1262,7 +1293,14 @@ export async function createWholesaleOrderAndNotify(order: WholesaleOrder) {
       title: notifTitle,
       body: notifBody,
       type: 'new_order',
+      orderType: 'retailer_to_distributor',
+      senderName: notifSenderName,
+      totalAmount: notifTotalAmount,
       read: false,
+      ...(notifImageUrl ? { imageUrl: notifImageUrl } : {}),
+      ...(notifProductName ? { productName: notifProductName } : {}),
+      ...(notifProductQty ? { productQty: notifProductQty } : {}),
+      ...(notifProductPrice > 0 ? { productPrice: notifProductPrice } : {}),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -1277,6 +1315,13 @@ export async function createWholesaleOrderAndNotify(order: WholesaleOrder) {
       body: notifBody,
       orderId: safeOrderId,
       shopId: cleanId(order.shopId),
+      imageUrl: pushImageUrl,
+      orderType: 'retailer_to_distributor',
+      senderName: notifSenderName,
+      productName: notifProductName || undefined,
+      productQty: notifProductQty || undefined,
+      productPrice: notifProductPrice > 0 ? notifProductPrice : undefined,
+      totalAmount: notifTotalAmount,
       type: 'new_order',
     });
     void dispatchOrderPushNotification({
@@ -1286,6 +1331,13 @@ export async function createWholesaleOrderAndNotify(order: WholesaleOrder) {
       body: cleanString(`${notifBody} -> ${order.distributorCompanyName || 'Distributor'}`, 295),
       orderId: safeOrderId,
       shopId: cleanId(order.shopId),
+      imageUrl: pushImageUrl,
+      orderType: 'retailer_to_distributor',
+      senderName: notifSenderName,
+      productName: notifProductName || undefined,
+      productQty: notifProductQty || undefined,
+      productPrice: notifProductPrice > 0 ? notifProductPrice : undefined,
+      totalAmount: notifTotalAmount,
       type: 'new_order',
     });
   } catch (err) {

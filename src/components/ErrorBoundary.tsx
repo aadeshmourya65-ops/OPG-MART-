@@ -7,6 +7,30 @@ interface ErrorBoundaryState {
   message: string;
 }
 
+const REACT_MISMATCH_RELOAD_KEY = 'opm_react_mismatch_reload_once';
+const CHUNK_RELOAD_TS_KEY = 'opm_chunk_reload_ts';
+const CHUNK_RELOAD_COOLDOWN_MS = 20_000;
+
+function isStaleReactDispatcherError(error: Error | null | undefined): boolean {
+  const msg = String(error?.message || '');
+  return (
+    /invalid hook call/i.test(msg) ||
+    /cannot read properties of null \(reading ['"]?use(?:state|effect|memo|callback|ref|context|reducer|id|layouteffect)['"]?\)/i.test(
+      msg
+    )
+  );
+}
+
+function isDynamicChunkLoadError(error: Error | null | undefined): boolean {
+  const msg = String(error?.message || '').toLowerCase();
+  return (
+    msg.includes('dynamically imported module') ||
+    msg.includes('loading chunk') ||
+    msg.includes('loading css chunk') ||
+    msg.includes('importing a module script failed')
+  );
+}
+
 export class ErrorBoundary extends React.Component<
   { children: React.ReactNode },
   ErrorBoundaryState
@@ -16,11 +40,49 @@ export class ErrorBoundary extends React.Component<
     this.state = { hasError: false, message: '' };
   }
 
+  componentDidMount() {
+    if (typeof window !== 'undefined' && !this.state.hasError) {
+      try {
+        window.sessionStorage.removeItem(REACT_MISMATCH_RELOAD_KEY);
+      } catch {
+        // Ignore storage errors
+      }
+    }
+  }
+
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
     return {
       hasError: true,
       message: error.message || translateByKey('error.unexpected'),
     };
+  }
+
+  componentDidCatch(error: Error) {
+    if (typeof window === 'undefined') return;
+    const isChunk = isDynamicChunkLoadError(error);
+    const isReactMismatch = isStaleReactDispatcherError(error);
+    if (!isChunk && !isReactMismatch) return;
+
+    try {
+      if (isChunk) {
+        const lastRaw = window.sessionStorage.getItem(CHUNK_RELOAD_TS_KEY);
+        const lastTs = lastRaw ? Number(lastRaw) : 0;
+        if (lastTs && Date.now() - lastTs < CHUNK_RELOAD_COOLDOWN_MS) return;
+        window.sessionStorage.setItem(CHUNK_RELOAD_TS_KEY, String(Date.now()));
+        if (window.__opmHardReload) {
+          window.__opmHardReload(false);
+        } else {
+          window.location.reload();
+        }
+        return;
+      }
+
+      if (window.sessionStorage.getItem(REACT_MISMATCH_RELOAD_KEY) === '1') return;
+      window.sessionStorage.setItem(REACT_MISMATCH_RELOAD_KEY, '1');
+      window.location.reload();
+    } catch {
+      // Fall back to visible reload button
+    }
   }
 
   render() {
