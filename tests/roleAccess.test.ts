@@ -79,47 +79,49 @@ test('Scenario 1: Customer login receives Customer option only (no Retailer, Dis
   assert.deepEqual(res.authorizedRoles, ['customer']);
 });
 
-// Scenario 2: Approved Retailer login -> EXACTLY TWO options: Customer + Retailer
-test('Scenario 2: Approved Retailer login shows Customer + Retailer only (no Distributor or Admin)', () => {
+// Scenario 2: Approved Retailer login -> strictly locked to Retailer ONLY
+test('Scenario 2: Approved Retailer login is strictly locked to Retailer only (no Customer, Distributor, or Admin)', () => {
   const ctx = {
     isAuthorizedAdmin: false,
     storedAccountRole: 'retailer' as const,
     ownedShop: approvedShop,
     hasExistingProfile: true,
   };
-  assert.deepEqual(resolveAuthorizedRoles(ctx), ['customer', 'retailer']);
-  assert.equal(canAccessRole('customer', ctx), true);
+  assert.deepEqual(resolveAuthorizedRoles(ctx), ['retailer']);
   assert.equal(canAccessRole('retailer', ctx), true);
+  assert.equal(canAccessRole('customer', ctx), false);
   assert.equal(canAccessRole('distributor', ctx), false);
   assert.equal(canAccessRole('admin', ctx), false);
 
   for (const portal of ['customer', 'retailer'] as const) {
     const res = resolvePostLoginRole(portal, ctx);
-    assert.equal(res.showRoleSelector, true);
-    assert.equal(res.targetScreen, 'role-select');
-    assert.deepEqual(res.authorizedRoles, ['customer', 'retailer']);
+    assert.equal(res.showRoleSelector, false);
+    assert.equal(res.targetRole, 'retailer');
+    assert.equal(res.targetScreen, 'home');
+    assert.deepEqual(res.authorizedRoles, ['retailer']);
   }
 });
 
-// Scenario 3: Approved Distributor login -> EXACTLY TWO options: Customer + Distributor
-test('Scenario 3: Approved Distributor login shows Customer + Distributor only (no Retailer or Admin)', () => {
+// Scenario 3: Approved Distributor login -> strictly locked to Distributor ONLY
+test('Scenario 3: Approved Distributor login is strictly locked to Distributor only (no Customer, Retailer, or Admin)', () => {
   const ctx = {
     isAuthorizedAdmin: false,
     storedAccountRole: 'distributor' as const,
     ownedDistributor: approvedDistributor,
     hasExistingProfile: true,
   };
-  assert.deepEqual(resolveAuthorizedRoles(ctx), ['customer', 'distributor']);
-  assert.equal(canAccessRole('customer', ctx), true);
+  assert.deepEqual(resolveAuthorizedRoles(ctx), ['distributor']);
   assert.equal(canAccessRole('distributor', ctx), true);
+  assert.equal(canAccessRole('customer', ctx), false);
   assert.equal(canAccessRole('retailer', ctx), false);
   assert.equal(canAccessRole('admin', ctx), false);
 
   for (const portal of ['customer', 'distributor'] as const) {
     const res = resolvePostLoginRole(portal, ctx);
-    assert.equal(res.showRoleSelector, true);
-    assert.equal(res.targetScreen, 'role-select');
-    assert.deepEqual(res.authorizedRoles, ['customer', 'distributor']);
+    assert.equal(res.showRoleSelector, false);
+    assert.equal(res.targetRole, 'distributor');
+    assert.equal(res.targetScreen, 'distributor-dashboard');
+    assert.deepEqual(res.authorizedRoles, ['distributor']);
   }
 });
 
@@ -212,15 +214,26 @@ test('Scenario 7: Customer attempting to access Retailer or Admin URLs gets Acce
     assert.equal(evalRes.deniedReason, 'unauthorized');
   }
 
-  // Also ensure selecting Retailer/Distributor login does NOT escalate an existing Customer
+  // Selecting Retailer login without a shop sends them to Retailer registration (never promotes or dumps silently into Customer Dashboard).
   const resRet = resolvePostLoginRole('retailer', {
     ...custCtx,
     hasExistingProfile: true,
     locationConfirmed: true,
   });
   assert.equal(resRet.targetRole, 'customer');
-  assert.equal(resRet.deniedPortal, 'retailer');
+  assert.equal(resRet.targetScreen, 'retailer-register');
+  assert.equal(resRet.needsRegistrationPortal, 'retailer');
   assert.equal(resRet.showRoleSelector, false);
+
+  const resDist = resolvePostLoginRole('distributor', {
+    ...custCtx,
+    hasExistingProfile: true,
+    locationConfirmed: true,
+  });
+  assert.equal(resDist.targetRole, 'customer');
+  assert.equal(resDist.targetScreen, 'distributor-register');
+  assert.equal(resDist.needsRegistrationPortal, 'distributor');
+  assert.equal(resDist.showRoleSelector, false);
 });
 
 // Scenario 8: Retailer attempting to access Distributor URL -> Access Denied
@@ -255,7 +268,7 @@ test('Scenario 8: Approved Retailer attempting to access Distributor URLs gets A
   });
   assert.equal(retEscalation.targetRole, 'retailer');
   assert.equal(retEscalation.deniedPortal, 'distributor');
-  assert.deepEqual(retEscalation.authorizedRoles, ['customer', 'retailer']);
+  assert.deepEqual(retEscalation.authorizedRoles, ['retailer']);
 });
 
 // Scenario 9: Distributor attempting to access Retailer URL -> Access Denied
@@ -290,7 +303,7 @@ test('Scenario 9: Approved Distributor attempting to access Retailer URLs gets A
   });
   assert.equal(distEscalation.targetRole, 'distributor');
   assert.equal(distEscalation.deniedPortal, 'retailer');
-  assert.deepEqual(distEscalation.authorizedRoles, ['customer', 'distributor']);
+  assert.deepEqual(distEscalation.authorizedRoles, ['distributor']);
 });
 
 test('Brand-new applicants clicking Retailer/Distributor login start with role customer and KYC screen', () => {
@@ -317,7 +330,7 @@ test('Profile saves in Customer Mode never downgrade Retailer or Distributor rol
   assert.equal(resolvePersistableProfileRole('customer', null, null), 'customer');
 });
 
-test('Screen guards block unauthorized screens and allow authorized mode switching', () => {
+test('Screen guards block unauthorized screens and sidebar restricts Switch Portal & Admin Console to Super Admin only', () => {
   const custCtx = { isAuthorizedAdmin: false, storedAccountRole: 'customer' as const };
   assert.equal(isScreenAuthorizedForRole('admin-dashboard', 'customer', custCtx), false);
   assert.equal(isScreenAuthorizedForRole('distributor-dashboard', 'customer', custCtx), false);
@@ -330,7 +343,7 @@ test('Screen guards block unauthorized screens and allow authorized mode switchi
     storedAccountRole: 'retailer' as const,
     ownedShop: approvedShop,
   };
-  assert.equal(isScreenAuthorizedForRole('role-select', 'retailer', retCtx), true);
+  assert.equal(isScreenAuthorizedForRole('role-select', 'retailer', retCtx), false);
   assert.equal(isScreenAuthorizedForRole('add-material', 'retailer', retCtx), true);
   assert.equal(isScreenAuthorizedForRole('distributor-dashboard', 'retailer', retCtx), false);
   assert.equal(resolveSafeScreenForRole('distributor-dashboard', 'retailer', retCtx), 'home');
@@ -340,13 +353,23 @@ test('Screen guards block unauthorized screens and allow authorized mode switchi
     storedAccountRole: 'distributor' as const,
     ownedDistributor: approvedDistributor,
   };
-  assert.equal(isScreenAuthorizedForRole('role-select', 'distributor', distCtx), true);
+  assert.equal(isScreenAuthorizedForRole('role-select', 'distributor', distCtx), false);
   assert.equal(isScreenAuthorizedForRole('distributor-orders', 'distributor', distCtx), true);
   assert.equal(isScreenAuthorizedForRole('add-material', 'distributor', distCtx), false);
   assert.equal(
     resolveSafeScreenForRole('retailer-distributors', 'distributor', distCtx),
     'distributor-dashboard'
   );
+
+  const appSrc = fs.readFileSync(path.resolve('src/App.tsx'), 'utf8');
+  assert.match(appSrc, /\{isAuthorizedAdmin && authorizedRoles\.length > 1 && \(/);
+  assert.match(appSrc, /\{role === 'admin' && isAuthorizedAdmin \? \(/);
+  assert.match(appSrc, /if \(!isAuthorizedAdmin \|\| !canAccessRole\(targetRole, roleAuthContext\)\)/);
+  assert.match(appSrc, /activeScreen === 'role-select' && authUser && isAuthorizedAdmin && authorizedRoles\.length > 1/);
+
+  const adminCtx = { isAuthorizedAdmin: true, storedAccountRole: 'admin' as const };
+  assert.equal(isScreenAuthorizedForRole('role-select', 'admin', adminCtx), true);
+  assert.deepEqual(resolveAuthorizedRoles(adminCtx), ['admin', 'customer', 'retailer', 'distributor']);
 });
 
 test('Welcome screen shows owner-gated Admin Console portal without exposing owner email and Firestore rules block unapproved business actions', () => {

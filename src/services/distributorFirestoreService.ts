@@ -352,6 +352,7 @@ export async function saveDistributor(distributor: Distributor, isNew: boolean) 
       verified: isNew ? false : Boolean(distributor.verified),
       kycStatus: isNew ? 'pending' : distributor.kycStatus,
       active: isNew ? true : Boolean(distributor.active),
+      ...(isNew ? { accountStatus: 'active' } : {}),
       updatedAt: serverTimestamp(),
     };
 
@@ -509,14 +510,48 @@ export function subscribeToDistributors(
     onDistributors(Array.from(map.values()));
   };
 
+  let u1FallbackUnsub: Unsubscribe | null = null;
+  let disposed = false;
+
+  const isPermissionErr = (err: unknown): boolean => {
+    const code = (err as { code?: string })?.code || '';
+    const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+    return (
+      code === 'permission-denied' ||
+      msg.includes('missing or insufficient permissions')
+    );
+  };
+
+  // Match firestore.rules allow list requirement (active == true) so suspended/paused docs never reject the whole query.
   const u1 = subscribeResilientSnapshot(
-    query(colRef, where('kycStatus', '==', 'verified'), limit(150)),
+    query(colRef, where('kycStatus', '==', 'verified'), where('active', '==', true), limit(150)),
     (snap) => {
       onError?.('');
       verifiedDocs = snap.docs.map((d) => mapDistributorDoc(d));
       emitMerged();
     },
     (err) => {
+      if (!disposed && isPermissionErr(err) && !u1FallbackUnsub) {
+        u1FallbackUnsub = subscribeResilientSnapshot(
+          query(
+            colRef,
+            where('kycStatus', '==', 'verified'),
+            where('active', '==', true),
+            where('accountStatus', '==', 'active'),
+            limit(150)
+          ),
+          (snap) => {
+            onError?.('');
+            verifiedDocs = snap.docs.map((d) => mapDistributorDoc(d));
+            emitMerged();
+          },
+          (fallbackErr) => {
+            console.error(`Firestore distributors listener warning (${path}):`, fallbackErr);
+            onError?.(formatFirestorePermissionError(fallbackErr));
+          }
+        );
+        return;
+      }
       console.error(`Firestore distributors listener warning (${path}):`, err);
       onError?.(formatFirestorePermissionError(err));
     }
@@ -534,7 +569,7 @@ export function subscribeToDistributors(
   );
 
   const u3 = subscribeResilientSnapshot(
-    query(colRef, where('verified', '==', true), limit(150)),
+    query(colRef, where('verified', '==', true), where('active', '==', true), limit(150)),
     (snap) => {
       legacyVerifiedDocs = snap.docs.map((d) => mapDistributorDoc(d));
       emitMerged();
@@ -543,7 +578,9 @@ export function subscribeToDistributors(
   );
 
   return () => {
+    disposed = true;
     u1();
+    u1FallbackUnsub?.();
     u2();
     u3();
   };

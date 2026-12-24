@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   diagnoseDistributorRetailerExclusions,
   findSmartCategoryRetailersForDistributor,
@@ -520,3 +522,49 @@ test('7. diagnoseDistributorRetailerExclusions reports exact reasons why registe
   assert.equal(subFilterDiag.countsByReason.subcategory_filter, 1);
   assert.match(subFilterDiag.primaryExplanationEn, /subcategory filter/i);
 });
+
+test('8. Non-admin distributors list queries align with firestore.rules active/accountStatus guards', () => {
+  const distServiceSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/services/distributorFirestoreService.ts'),
+    'utf8'
+  );
+  const adminServiceSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/services/adminFirestoreService.ts'),
+    'utf8'
+  );
+  const rulesSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'firestore.rules'),
+    'utf8'
+  );
+
+  // Confirm firestore.rules still enforces active == true and accountStatus == 'active'
+  assert.match(
+    rulesSrc,
+    /match \/distributors\/\{distributorId\}[\s\S]*allow list:[\s\S]*'active' in resource\.data && resource\.data\.active == true[\s\S]*accountStatus == 'active'/
+  );
+
+  // Confirm non-admin distributor list queries include where('active', '==', true)
+  assert.match(
+    distServiceSrc,
+    /where\('kycStatus',\s*'==',\s*'verified'\),\s*where\('active',\s*'==',\s*true\),\s*limit\(150\)/
+  );
+  assert.match(
+    distServiceSrc,
+    /where\('verified',\s*'==',\s*true\),\s*where\('active',\s*'==',\s*true\),\s*limit\(150\)/
+  );
+  assert.match(
+    distServiceSrc,
+    /where\('accountStatus',\s*'==',\s*'active'\)/
+  );
+  assert.match(
+    distServiceSrc,
+    /\.\.\.\(isNew \? \{ accountStatus: 'active' \} : \{\}\)/
+  );
+
+  // Confirm suspending, deactivating, or rejecting a distributor forces active = false
+  assert.match(
+    adminServiceSrc,
+    /patch\.accountStatus === 'suspended'[\s\S]*patch\.accountStatus === 'deactivated'[\s\S]*patch\.kycStatus === 'rejected'[\s\S]*updateBody\.active = false/
+  );
+});
+

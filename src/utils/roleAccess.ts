@@ -13,7 +13,7 @@ export interface PostLoginResolution {
   targetScreen: AppScreen;
   authorizedRoles: UserRole[];
   showRoleSelector: boolean;
-  deniedPortal?: Exclude<UserRole, 'customer'>;
+  deniedPortal?: UserRole;
   pendingApprovalPortal?: 'retailer' | 'distributor';
   needsRegistrationPortal?: 'retailer' | 'distributor';
 }
@@ -56,11 +56,11 @@ export function isApprovedDistributorAccount(ownedDistributor?: Partial<Distribu
 }
 
 /**
- * Exact authorized role combinations:
- * - Verified Owner / Super Admin: ['admin', 'customer', 'retailer', 'distributor']
- * - Approved Retailer (non-owner): ['customer', 'retailer'] (EXACTLY TWO — no Distributor, no Admin)
- * - Approved Distributor (non-owner): ['customer', 'distributor'] (EXACTLY TWO — no Retailer, no Admin)
- * - Customer or Pending/Rejected applicant: ['customer'] (Customer ONLY)
+ * Strict role combinations:
+ * - Verified Owner / Super Admin (aadeshmourya65@gmail.com): ['admin', 'customer', 'retailer', 'distributor']
+ * - Approved Retailer (non-owner): ['retailer'] (LOCKED single role — no switching)
+ * - Approved Distributor (non-owner): ['distributor'] (LOCKED single role — no switching)
+ * - Customer or Pending/Rejected applicant: ['customer'] (LOCKED single role — no switching)
  */
 export function resolveAuthorizedRoles(ctx: RoleAuthorizationContext): UserRole[] {
   if (ctx.isAuthorizedAdmin) {
@@ -71,18 +71,16 @@ export function resolveAuthorizedRoles(ctx: RoleAuthorizationContext): UserRole[
   const approvedDistributor = isApprovedDistributorAccount(ctx.ownedDistributor);
 
   if (approvedRetailer && approvedDistributor) {
-    // Enforce strict separation: Retailer accounts never see Distributor and vice versa.
-    return ctx.storedAccountRole === 'distributor'
-      ? ['customer', 'distributor']
-      : ['customer', 'retailer'];
+    // Strictly lock to the user's stored primary business role.
+    return ctx.storedAccountRole === 'distributor' ? ['distributor'] : ['retailer'];
   }
 
   if (approvedRetailer) {
-    return ['customer', 'retailer'];
+    return ['retailer'];
   }
 
   if (approvedDistributor) {
-    return ['customer', 'distributor'];
+    return ['distributor'];
   }
 
   return ['customer'];
@@ -112,11 +110,10 @@ export function resolvePersistableProfileRole(
 
 /**
  * Resolves the safe post-login role, selector display, and screen.
- * - Customer -> Customer Dashboard directly (only Customer option).
- * - Approved Retailer -> Role selector with EXACTLY TWO options: Customer + Retailer.
- * - Approved Distributor -> Role selector with EXACTLY TWO options: Customer + Distributor.
- * - Owner / Super Admin -> Role selector with ALL FOUR options: Admin, Customer, Retailer, Distributor.
- * - Pending Retailer / Distributor -> Kept in Customer role; NO business dashboard access.
+ * - Verified Owner / Super Admin -> Role selector with ALL FOUR options: Admin, Customer, Retailer, Distributor.
+ * - Approved Retailer -> Strictly locked to Retailer Dashboard (['retailer'], no role selector).
+ * - Approved Distributor -> Strictly locked to Distributor Dashboard (['distributor'], no role selector).
+ * - Customer / Pending Retailer / Pending Distributor -> Strictly locked to Customer role (['customer'], no role selector).
  * - Existing user picking an unauthorized portal -> NEVER promoted.
  */
 export function resolvePostLoginRole(
@@ -141,79 +138,67 @@ export function resolvePostLoginRole(
 
   // Ordinary users can never enter Admin regardless of portal choice.
   if (selectedPortal === 'admin') {
-    const fallbackRole: UserRole = authorizedRoles.includes('retailer')
-      ? 'retailer'
-      : authorizedRoles.includes('distributor')
-        ? 'distributor'
-        : 'customer';
+    const fallbackRole: UserRole = authorizedRoles[0] || 'customer';
     return {
       targetRole: fallbackRole,
-      targetScreen:
-        authorizedRoles.length > 1 ? 'role-select' : customerHome,
+      targetScreen: fallbackRole === 'customer' ? customerHome : getHomeScreenForRole(fallbackRole),
       authorizedRoles,
-      showRoleSelector: authorizedRoles.length > 1,
+      showRoleSelector: false,
       deniedPortal: 'admin',
     };
   }
 
-  // Approved Retailer logging in from Customer or Retailer portal -> show Customer + Retailer chooser.
+  // Approved Retailer -> strictly locked to Retailer role & dashboard (no switching).
   if (authorizedRoles.includes('retailer')) {
     if (selectedPortal === 'distributor') {
       return {
         targetRole: 'retailer',
-        targetScreen: 'role-select',
+        targetScreen: 'home',
         authorizedRoles,
-        showRoleSelector: true,
+        showRoleSelector: false,
         deniedPortal: 'distributor',
       };
     }
     return {
       targetRole: 'retailer',
-      targetScreen: 'role-select',
+      targetScreen: 'home',
       authorizedRoles,
-      showRoleSelector: true,
+      showRoleSelector: false,
+      deniedPortal: selectedPortal === 'customer' ? 'customer' : undefined,
     };
   }
 
-  // Approved Distributor logging in from Customer or Distributor portal -> show Customer + Distributor chooser.
+  // Approved Distributor -> strictly locked to Distributor role & dashboard (no switching).
   if (authorizedRoles.includes('distributor')) {
     if (selectedPortal === 'retailer') {
       return {
         targetRole: 'distributor',
-        targetScreen: 'role-select',
+        targetScreen: 'distributor-dashboard',
         authorizedRoles,
-        showRoleSelector: true,
+        showRoleSelector: false,
         deniedPortal: 'retailer',
       };
     }
     return {
       targetRole: 'distributor',
-      targetScreen: 'role-select',
+      targetScreen: 'distributor-dashboard',
       authorizedRoles,
-      showRoleSelector: true,
+      showRoleSelector: false,
+      deniedPortal: selectedPortal === 'customer' ? 'customer' : undefined,
     };
   }
 
   // From here, the user is NOT an approved Retailer, NOT an approved Distributor, and NOT Owner.
-  // Pending Retailer or Distributor MUST NOT access Retailer or Distributor dashboards.
+  // Pending Retailer or Distributor MUST NOT access Retailer or Distributor dashboards,
+  // and must NEVER be silently dumped onto the Customer Dashboard when logging in via Retailer/Distributor.
   if (selectedPortal === 'retailer') {
     if (ctx.ownedShop?.id) {
       return {
         targetRole: 'customer',
-        targetScreen: customerHome,
+        targetScreen: 'access-denied',
         authorizedRoles,
         showRoleSelector: false,
         pendingApprovalPortal: 'retailer',
-      };
-    }
-    if (ctx.hasExistingProfile) {
-      return {
-        targetRole: 'customer',
-        targetScreen: customerHome,
-        authorizedRoles,
-        showRoleSelector: false,
-        deniedPortal: 'retailer',
-        needsRegistrationPortal: 'retailer',
       };
     }
     return {
@@ -229,20 +214,10 @@ export function resolvePostLoginRole(
     if (ctx.ownedDistributor?.id) {
       return {
         targetRole: 'customer',
-        targetScreen: customerHome,
+        targetScreen: 'access-denied',
         authorizedRoles,
         showRoleSelector: false,
         pendingApprovalPortal: 'distributor',
-      };
-    }
-    if (ctx.hasExistingProfile) {
-      return {
-        targetRole: 'customer',
-        targetScreen: customerHome,
-        authorizedRoles,
-        showRoleSelector: false,
-        deniedPortal: 'distributor',
-        needsRegistrationPortal: 'distributor',
       };
     }
     return {
@@ -297,7 +272,7 @@ export function isScreenAuthorizedForRole(
   }
 
   if (screen === 'role-select') {
-    return resolveAuthorizedRoles(ctx).length > 1;
+    return ctx.isAuthorizedAdmin && resolveAuthorizedRoles(ctx).length > 1;
   }
 
   if (screen === 'access-denied') {
@@ -448,14 +423,6 @@ export function evaluateUrlAccess(
   target: RequestedDashboardTarget,
   ctx: RoleAuthorizationContext
 ): UrlAccessEvaluation {
-  if (target.requiredRole === 'customer') {
-    return {
-      allowed: true,
-      requiredRole: 'customer',
-      targetScreen: target.targetScreen,
-    };
-  }
-
   if (canAccessRole(target.requiredRole, ctx)) {
     return {
       allowed: true,

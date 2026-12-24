@@ -175,6 +175,8 @@ interface RealPhoneOtpWidgetProps {
   phone: string;
   onChangePhone: (val: string) => void;
   onVerified: (verifiedPhone: string) => Promise<void> | void;
+  onBeforeVerify?: () => void;
+  onVerifyCancel?: () => void;
   verifiedLabel?: string;
   accentColor?: 'indigo' | 'blue';
 }
@@ -183,6 +185,8 @@ export const RealPhoneOtpWidget: React.FC<RealPhoneOtpWidgetProps> = ({
   phone,
   onChangePhone,
   onVerified,
+  onBeforeVerify,
+  onVerifyCancel,
   verifiedLabel,
   accentColor = 'blue',
 }) => {
@@ -327,6 +331,8 @@ export const RealPhoneOtpWidget: React.FC<RealPhoneOtpWidgetProps> = ({
     verifyLockRef.current = true;
     setErrorMsg('');
     setVerifying(true);
+    onBeforeVerify?.();
+    let verifiedOk = false;
     try {
       const cred = await confirmationRef.current.confirm(otpInput.trim());
       await cred.user.getIdToken(true);
@@ -334,8 +340,10 @@ export const RealPhoneOtpWidget: React.FC<RealPhoneOtpWidgetProps> = ({
       if (mountedRef.current) {
         setVerified(true);
       }
+      verifiedOk = true;
       await onVerified(confirmedPhone);
     } catch (err) {
+      if (!verifiedOk) onVerifyCancel?.();
       if (mountedRef.current) {
         setErrorMsg(formatFirebaseAuthError(err));
       }
@@ -459,10 +467,17 @@ export const RealPhoneOtpWidget: React.FC<RealPhoneOtpWidgetProps> = ({
 
 interface EmailPasswordWidgetProps {
   onSuccess: (email: string) => Promise<void> | void;
+  onBeforeAuth?: () => void;
+  onAuthCancel?: () => void;
   defaultEmail?: string;
 }
 
-export const EmailPasswordWidget: React.FC<EmailPasswordWidgetProps> = ({ onSuccess, defaultEmail = '' }) => {
+export const EmailPasswordWidget: React.FC<EmailPasswordWidgetProps> = ({
+  onSuccess,
+  onBeforeAuth,
+  onAuthCancel,
+  defaultEmail = '',
+}) => {
   const { language, t } = useLanguage();
   const isHi = language === 'hi';
   const [mode, setMode] = useState<'signin' | 'signup'>('signin');
@@ -483,6 +498,8 @@ export const EmailPasswordWidget: React.FC<EmailPasswordWidgetProps> = ({ onSucc
     setMsg('');
     setIsError(false);
     setBusy(true);
+    onBeforeAuth?.();
+    let passedToSuccess = false;
     try {
       assertFirebaseAuthReady();
       if (mode === 'signup') {
@@ -492,6 +509,7 @@ export const EmailPasswordWidget: React.FC<EmailPasswordWidgetProps> = ({ onSucc
         } catch {
           // Account created even if verification email rate-limit triggers
         }
+        onAuthCancel?.();
         setPendingVerify(true);
         setIsError(false);
         setMsg(
@@ -507,6 +525,7 @@ export const EmailPasswordWidget: React.FC<EmailPasswordWidgetProps> = ({ onSucc
           } catch {
             // Avoid failing when verification email was recently sent
           }
+          onAuthCancel?.();
           setPendingVerify(true);
           setIsError(false);
           setMsg(
@@ -517,9 +536,11 @@ export const EmailPasswordWidget: React.FC<EmailPasswordWidgetProps> = ({ onSucc
           return;
         }
         await cred.user.getIdToken(true);
+        passedToSuccess = true;
         await onSuccess(cred.user.email || cleanEmail);
       }
     } catch (err) {
+      if (!passedToSuccess) onAuthCancel?.();
       setIsError(true);
       setMsg(formatFirebaseAuthError(err));
     } finally {
@@ -682,6 +703,8 @@ interface WelcomeScreenProps {
   connectionIssue?: string | null;
   connectionChecking?: boolean;
   onRetryConnection?: () => void;
+  onBeginAuthTransition?: (role: UserRole) => void;
+  onCancelAuthTransition?: () => void;
   onAuthenticatedRole: (role: UserRole, verifiedPhone?: string) => Promise<void> | void;
   onSignOutSession?: () => Promise<void> | void;
   onGoCustomerRegister: () => void;
@@ -699,6 +722,8 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
   connectionIssue = null,
   connectionChecking = false,
   onRetryConnection,
+  onBeginAuthTransition,
+  onCancelAuthTransition,
   onAuthenticatedRole,
   onSignOutSession,
   onGoCustomerRegister,
@@ -794,10 +819,14 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
   const handleGoogleSignIn = async (targetRole: 'customer' | 'retailer' | 'distributor' | 'admin') => {
     setAuthError('');
     setAuthLoading(true);
+    onBeginAuthTransition?.(targetRole);
+    let passedToRole = false;
     try {
       await signInWithPopup(auth, googleProvider);
+      passedToRole = true;
       await onAuthenticatedRole(targetRole);
     } catch (err) {
+      if (!passedToRole) onCancelAuthTransition?.();
       setAuthError(formatFirebaseAuthError(err));
     } finally {
       setAuthLoading(false);
@@ -889,10 +918,14 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
                 phone={custPhone}
                 onChangePhone={setCustPhone}
                 accentColor="blue"
+                onBeforeVerify={() => onBeginAuthTransition?.('customer')}
+                onVerifyCancel={() => onCancelAuthTransition?.()}
                 onVerified={(verifiedPhone) => runRoleAuth('customer', verifiedPhone)}
               />
 
               <EmailPasswordWidget
+                onBeforeAuth={() => onBeginAuthTransition?.('customer')}
+                onAuthCancel={() => onCancelAuthTransition?.()}
                 onSuccess={() => runRoleAuth('customer')}
               />
 
@@ -1001,10 +1034,14 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
                 phone={retPhone}
                 onChangePhone={setRetPhone}
                 accentColor="blue"
+                onBeforeVerify={() => onBeginAuthTransition?.('retailer')}
+                onVerifyCancel={() => onCancelAuthTransition?.()}
                 onVerified={(verifiedPhone) => runRoleAuth('retailer', verifiedPhone)}
               />
 
               <EmailPasswordWidget
+                onBeforeAuth={() => onBeginAuthTransition?.('retailer')}
+                onAuthCancel={() => onCancelAuthTransition?.()}
                 onSuccess={() => runRoleAuth('retailer')}
               />
 
@@ -1113,10 +1150,14 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
                 phone={distPhone}
                 onChangePhone={setDistPhone}
                 accentColor="blue"
+                onBeforeVerify={() => onBeginAuthTransition?.('distributor')}
+                onVerifyCancel={() => onCancelAuthTransition?.()}
                 onVerified={(verifiedPhone) => runRoleAuth('distributor', verifiedPhone)}
               />
 
               <EmailPasswordWidget
+                onBeforeAuth={() => onBeginAuthTransition?.('distributor')}
+                onAuthCancel={() => onCancelAuthTransition?.()}
                 onSuccess={() => runRoleAuth('distributor')}
               />
 

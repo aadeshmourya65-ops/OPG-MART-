@@ -2224,12 +2224,12 @@ export function createApiApp(): express.Express {
       const authorizedModes: Array<'customer' | 'retailer' | 'distributor'> =
         approvedRetailer && approvedDistributor
           ? storedRole === 'distributor'
-            ? ['distributor', 'customer']
-            : ['retailer', 'customer']
+            ? ['distributor']
+            : ['retailer']
           : approvedRetailer
-            ? ['retailer', 'customer']
+            ? ['retailer']
             : approvedDistributor
-              ? ['distributor', 'customer']
+              ? ['distributor']
               : ['customer'];
 
       res.setHeader('Cache-Control', 'no-store');

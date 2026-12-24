@@ -222723,7 +222723,7 @@ function createApiApp() {
           source = "token-verified";
         }
       }
-      const authorizedModes = approvedRetailer && approvedDistributor ? storedRole === "distributor" ? ["distributor", "customer"] : ["retailer", "customer"] : approvedRetailer ? ["retailer", "customer"] : approvedDistributor ? ["distributor", "customer"] : ["customer"];
+      const authorizedModes = approvedRetailer && approvedDistributor ? storedRole === "distributor" ? ["distributor"] : ["retailer"] : approvedRetailer ? ["retailer"] : approvedDistributor ? ["distributor"] : ["customer"];
       res.setHeader("Cache-Control", "no-store");
       res.json({
         uid: req.uid,

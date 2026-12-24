@@ -293,6 +293,18 @@ export async function adminUpdateDistributorManagement(
     if (patch.kycStatus !== undefined) updateBody.kycStatus = patch.kycStatus;
     if (patch.active !== undefined) updateBody.active = Boolean(patch.active);
     if (patch.accountStatus !== undefined) updateBody.accountStatus = patch.accountStatus;
+    if (
+      patch.accountStatus === 'suspended' ||
+      patch.accountStatus === 'deactivated' ||
+      patch.kycStatus === 'rejected'
+    ) {
+      updateBody.active = false;
+      if (patch.kycStatus === 'rejected' && patch.verified === undefined) {
+        updateBody.verified = false;
+      }
+    } else if (patch.accountStatus === 'active' && patch.active === undefined) {
+      updateBody.active = true;
+    }
     if (patch.state !== undefined) updateBody.state = cleanString(patch.state, 80);
     if (patch.district !== undefined) updateBody.district = cleanString(patch.district, 80);
     if (patch.city !== undefined) updateBody.city = cleanString(patch.city, 80);

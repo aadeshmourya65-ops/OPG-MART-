@@ -161,6 +161,7 @@ interface AccessDeniedViewProps {
   hasMultipleModes: boolean;
   onGoHome: () => void;
   onOpenRoleSelector: () => void;
+  onSignOut?: () => Promise<void> | void;
 }
 
 export const AccessDeniedView: React.FC<AccessDeniedViewProps> = ({
@@ -168,6 +169,7 @@ export const AccessDeniedView: React.FC<AccessDeniedViewProps> = ({
   hasMultipleModes,
   onGoHome,
   onOpenRoleSelector,
+  onSignOut,
 }) => {
   const { language } = useLanguage();
   const isHi = language === 'hi';
@@ -197,6 +199,10 @@ export const AccessDeniedView: React.FC<AccessDeniedViewProps> = ({
     }
   };
 
+  const isPendingBusiness =
+    evaluation.deniedReason === 'pending_retailer' ||
+    evaluation.deniedReason === 'pending_distributor';
+
   return (
     <div className="min-h-[100dvh] bg-[#F4F6FB] flex items-center justify-center p-4">
       <div className="max-w-md w-full bg-white rounded-3xl border border-rose-200 shadow-lg p-7 text-center space-y-5">
@@ -205,18 +211,43 @@ export const AccessDeniedView: React.FC<AccessDeniedViewProps> = ({
         </div>
         <div className="space-y-2">
           <p className="text-xs font-extrabold uppercase tracking-wider text-rose-600">
-            {isHi ? '403 · पहुंच अस्वीकृत' : '403 · Access Denied'}
+            {isPendingBusiness
+              ? isHi
+                ? 'KYC स्वीकृति लंबित'
+                : 'KYC Approval Pending'
+              : isHi
+                ? '403 · पहुंच अस्वीकृत'
+                : '403 · Access Denied'}
           </p>
           <h1 className="font-display font-extrabold text-xl text-slate-900">
-            {isHi ? 'आप इस डैशबोर्ड को नहीं खोल सकते' : 'Dashboard Access Restricted'}
+            {isPendingBusiness
+              ? isHi
+                ? 'आपका आवेदन समीक्षा में है'
+                : 'Application Under Review'
+              : isHi
+                ? 'आप इस डैशबोर्ड को नहीं खोल सकते'
+                : 'Dashboard Access Restricted'}
           </h1>
           <p className="text-sm text-slate-600 leading-relaxed">{getMessage()}</p>
         </div>
         <div className="space-y-2.5">
+          {onSignOut && isPendingBusiness && (
+            <button
+              type="button"
+              onClick={() => void onSignOut()}
+              className="w-full py-3 rounded-2xl bg-[#1565C0] hover:bg-[#0D47A1] text-white font-bold text-sm cursor-pointer transition-colors"
+            >
+              {isHi ? 'साइन आउट / दूसरे खाते से लॉगिन करें' : 'Sign Out / Switch Account'}
+            </button>
+          )}
           <button
             type="button"
             onClick={onGoHome}
-            className="w-full py-3 rounded-2xl bg-[#1565C0] hover:bg-[#0D47A1] text-white font-bold text-sm cursor-pointer transition-colors"
+            className={`w-full py-3 rounded-2xl font-bold text-sm cursor-pointer transition-colors ${
+              onSignOut && isPendingBusiness
+                ? 'bg-slate-100 hover:bg-slate-200 text-slate-800'
+                : 'bg-[#1565C0] hover:bg-[#0D47A1] text-white'
+            }`}
           >
             {isHi ? 'अपने डैशबोर्ड पर वापस जाएँ' : 'Go to My Authorized Dashboard'}
           </button>

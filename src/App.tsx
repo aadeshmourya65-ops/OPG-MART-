@@ -1188,7 +1188,12 @@ export default function App() {
               let myDist: Distributor | null = null;
               let ownedShop: Shop | null = null;
 
-              if (loadedRole === 'distributor' || profile.distributorId || pendingUrlTarget?.requiredRole === 'distributor') {
+              if (
+                loadedRole === 'distributor' ||
+                profile.distributorId ||
+                pendingUrlTarget?.requiredRole === 'distributor' ||
+                !profile.shopId
+              ) {
                 try {
                   myDist = await (
                     prefetchedDistPromise ??
@@ -1216,7 +1221,12 @@ export default function App() {
                 }
               }
 
-              if (loadedRole === 'retailer' || profile.shopId || pendingUrlTarget?.requiredRole === 'retailer') {
+              if (
+                loadedRole === 'retailer' ||
+                profile.shopId ||
+                pendingUrlTarget?.requiredRole === 'retailer' ||
+                !myDist
+              ) {
                 try {
                   ownedShop = await (
                     prefetchedShopPromise ??
@@ -1305,27 +1315,35 @@ export default function App() {
                 return;
               }
 
-              // Pending/unapproved applicants NEVER enter Retailer or Distributor dashboards.
-              if (bootAllowedRoles.length > 1) {
-                const defaultBizRole: UserRole = bootAllowedRoles.includes('retailer')
-                  ? 'retailer'
-                  : 'distributor';
-                setRole(defaultBizRole);
-                writeBootHint(user.uid, {
-                  role: defaultBizRole,
-                  shopId: ownedShop?.id || profile.shopId,
-                  distributorId: myDist?.id || profile.distributorId,
-                });
-                setScreen((curr) => (curr === 'welcome' ? 'role-select' : curr));
-              } else {
-                setRole('customer');
-                writeBootHint(user.uid, {
-                  role: 'customer',
-                  shopId: ownedShop?.id || profile.shopId,
-                  distributorId: myDist?.id || profile.distributorId,
-                });
+              // Strict single-role lock for all non-owner accounts.
+              const lockedRole: UserRole = bootAllowedRoles[0] || 'customer';
+              setRole(lockedRole);
+              writeBootHint(user.uid, {
+                role: lockedRole,
+                shopId: ownedShop?.id || profile.shopId,
+                distributorId: myDist?.id || profile.distributorId,
+              });
+              if (lockedRole === 'distributor') {
+                setScreen((curr) =>
+                  curr === 'welcome' || curr === 'role-select' || curr === 'home'
+                    ? 'distributor-dashboard'
+                    : curr
+                );
+              } else if (lockedRole === 'retailer') {
                 setScreen((curr) =>
                   curr === 'welcome' ||
+                  curr === 'role-select' ||
+                  curr === 'distributor-dashboard' ||
+                  curr === 'distributor-catalog' ||
+                  curr === 'distributor-orders' ||
+                  curr === 'distributor-profile'
+                    ? 'home'
+                    : curr
+                );
+              } else {
+                setScreen((curr) =>
+                  curr === 'welcome' ||
+                  curr === 'role-select' ||
                   curr === 'distributor-dashboard' ||
                   curr === 'distributor-catalog' ||
                   curr === 'distributor-orders' ||
@@ -2608,15 +2626,28 @@ export default function App() {
 
       const isOwnerAccount = isVerifiedOwnerAdmin(user.email, user.emailVerified, ADMIN_EMAIL);
 
-      // Verified Owner signing in via Admin Console opens Admin Dashboard directly;
-      // signing in via any other login option opens the 4-option Owner role selector.
+      // Verified Owner signing in opens the exact portal they chose (while keeping Switch Portal with all 4).
       if (isOwnerAccount) {
         setStoredAccountRole('admin');
         setAccessDeniedEval(null);
-        writeBootHint(user.uid, { role: 'admin' });
-        setRole('admin');
+        const ownerRole: UserRole =
+          selectedRole === 'retailer'
+            ? 'retailer'
+            : selectedRole === 'distributor'
+              ? 'distributor'
+              : selectedRole === 'customer'
+                ? 'customer'
+                : 'admin';
+        writeBootHint(user.uid, { role: ownerRole });
+        setRole(ownerRole);
         setHistory([]);
-        setScreen(selectedRole === 'admin' ? 'admin-dashboard' : 'role-select');
+        setScreen(
+          ownerRole === 'admin'
+            ? 'admin-dashboard'
+            : ownerRole === 'distributor'
+              ? 'distributor-dashboard'
+              : 'home'
+        );
         void initializeAndSyncFcmToken({
           uid: user.uid,
           role: 'admin',
@@ -2649,7 +2680,7 @@ export default function App() {
       // Always verify actual owned Retailer shop & Distributor records before granting any business role.
       let ownedDist: Distributor | null =
         distributors.find((d) => d.ownerUid === user.uid) ?? ownedDistributor ?? null;
-      if (!ownedDist && (selectedRole === 'distributor' || existing?.role === 'distributor' || existing?.distributorId)) {
+      if (!ownedDist) {
         try {
           ownedDist = await withTimeout(
             getDistributorByOwnerUid(user.uid),
@@ -2666,7 +2697,7 @@ export default function App() {
 
       let ownedShop: Shop | null =
         shops.find((s) => s.ownerUid === user.uid) ?? null;
-      if (!ownedShop && (selectedRole === 'retailer' || existing?.role === 'retailer' || existing?.shopId)) {
+      if (!ownedShop) {
         try {
           ownedShop = await withTimeout(
             getShopByOwnerUid(user.uid),
@@ -2893,6 +2924,25 @@ export default function App() {
         return;
       }
 
+      if (
+        resolution.targetScreen === 'access-denied' &&
+        (resolution.pendingApprovalPortal === 'retailer' ||
+          resolution.pendingApprovalPortal === 'distributor')
+      ) {
+        setAccessDeniedEval({
+          allowed: false,
+          requiredRole: resolution.pendingApprovalPortal,
+          targetScreen:
+            resolution.pendingApprovalPortal === 'distributor' ? 'distributor-dashboard' : 'home',
+          deniedReason:
+            resolution.pendingApprovalPortal === 'distributor'
+              ? 'pending_distributor'
+              : 'pending_retailer',
+        });
+        setScreen('access-denied');
+        return;
+      }
+
       if (pendingSharedTargetRef.current?.shopId && !resolution.needsRegistrationPortal && !resolution.pendingApprovalPortal && !resolution.showRoleSelector) {
         setSelectedShopId(pendingSharedTargetRef.current.shopId);
         setDirectoryBrowseMode(true);
@@ -2984,7 +3034,7 @@ export default function App() {
   );
 
   const handleSwitchPortalMode = (targetRole: UserRole) => {
-    if (!canAccessRole(targetRole, roleAuthContext)) {
+    if (!isAuthorizedAdmin || !canAccessRole(targetRole, roleAuthContext)) {
       showToast(
         targetRole === 'admin'
           ? t('auth.adminRestricted', { email: ADMIN_EMAIL })
@@ -4525,7 +4575,7 @@ export default function App() {
         ? screen
         : resolveSafeScreenForRole(screen, role, roleAuthContext);
 
-  if (activeScreen === 'role-select' && authUser && authorizedRoles.length > 1) {
+  if (activeScreen === 'role-select' && authUser && isAuthorizedAdmin && authorizedRoles.length > 1) {
     return (
       <>
         <RoleSelectionScreen
@@ -4557,7 +4607,7 @@ export default function App() {
       <>
         <AccessDeniedView
           evaluation={accessDeniedEval}
-          hasMultipleModes={authorizedRoles.length > 1}
+          hasMultipleModes={isAuthorizedAdmin && authorizedRoles.length > 1}
           onGoHome={() => {
             setAccessDeniedEval(null);
             const fallbackRole: UserRole = canAccessRole(role, roleAuthContext)
@@ -4568,8 +4618,9 @@ export default function App() {
           }}
           onOpenRoleSelector={() => {
             setAccessDeniedEval(null);
-            setScreen(authorizedRoles.length > 1 ? 'role-select' : 'home');
+            setScreen(isAuthorizedAdmin && authorizedRoles.length > 1 ? 'role-select' : getHomeScreenForRole(authorizedRoles[0] || 'customer'));
           }}
+          onSignOut={handleSignOut}
         />
         {languageSelectorModal}
       </>
@@ -4591,6 +4642,12 @@ export default function App() {
           connectionIssue={activeConnectionIssue}
           connectionChecking={firebaseConn.status === 'checking'}
           onRetryConnection={() => void handleRetryConnection()}
+          onBeginAuthTransition={() => {
+            authTransitionInFlightRef.current = true;
+          }}
+          onCancelAuthTransition={() => {
+            authTransitionInFlightRef.current = false;
+          }}
           onAuthenticatedRole={handleAuthenticatedRole}
           onSignOutSession={handleSignOut}
           onGoCustomerRegister={() => navigate('customer-register')}
@@ -5134,8 +5191,8 @@ export default function App() {
           </button>
         </div>
 
-        {/* Role Switcher */}
-        {authorizedRoles.length > 1 && (
+        {/* Role Switcher — strictly visible ONLY to verified Super Admin (aadeshmourya65@gmail.com) */}
+        {isAuthorizedAdmin && authorizedRoles.length > 1 && (
           <div
             className={`p-3 border-b ${
               role === 'distributor' ? 'border-[#EAF3FF]' : 'border-slate-100'
@@ -5146,7 +5203,7 @@ export default function App() {
                 role === 'distributor' ? 'text-[#1565C0]' : 'text-slate-400'
               }`}
             >
-              {t('nav.portalMode')}
+              {t('nav.switchPortal')}
             </div>
             <div
               className={`grid grid-cols-2 gap-1 p-1 rounded-xl ${
@@ -5176,7 +5233,7 @@ export default function App() {
         )}
 
         <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
-          {role === 'admin' ? (
+          {role === 'admin' && isAuthorizedAdmin ? (
             <>
               <button
                 type="button"
@@ -7306,7 +7363,7 @@ export default function App() {
               </button>
             </div>
 
-            {authorizedRoles.length > 1 && (
+            {isAuthorizedAdmin && authorizedRoles.length > 1 && (
               <div
                 className={`p-4 border-b ${
                   role === 'distributor' ? 'border-[#EAF3FF]' : 'border-slate-100'
@@ -7343,7 +7400,7 @@ export default function App() {
             )}
 
             <div className="flex-1 p-3 space-y-1 overflow-y-auto">
-              {role === 'admin' ? (
+              {role === 'admin' && isAuthorizedAdmin ? (
                 <>
                   <button
                     type="button"
