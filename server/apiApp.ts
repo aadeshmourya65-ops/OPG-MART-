@@ -4,7 +4,7 @@ import path from 'path';
 import zlib from 'zlib';
 import dotenv from 'dotenv';
 import Stripe from 'stripe';
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { GoogleGenAI } from '@google/genai';
 import { z } from 'zod';
 import { getApp, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
@@ -786,25 +786,134 @@ function handleGeoapifyHttpFailure(status: number, context: string) {
     console.warn(`[geoapify:${context}] HTTP ${status}; circuit opened for 5m, falling back to OSM.`);
   }
 }
-const rawGeminiKey = (process.env.GEMINI_API_KEY || '')
-  .trim()
-  .replace(/^GEMINI_API_KEY=/i, '')
-  .replace(/^['"]+|['"]+$/g, '')
-  .trim();
-const geminiApiKey =
-  rawGeminiKey && rawGeminiKey !== 'MY_GEMINI_API_KEY' ? rawGeminiKey : '';
+const GEMINI_PRIMARY_MODEL = 'gemini-3.5-flash-lite' as const;
+const GEMINI_FALLBACK_MODEL = 'gemini-helium' as const;
+
+export type GeminiConfigStatusCode =
+  | 'configured'
+  | 'missing'
+  | 'placeholder'
+  | 'invalid_format'
+  | 'init_error';
+
+const GEMINI_PLACEHOLDER_PATTERNS = [
+  'MY_GEMINI_API_KEY',
+  'YOUR_GEMINI_API_KEY',
+  'YOUR_API_KEY',
+  'REPLACE_ME',
+  'CHANGEME',
+  'INSERT_KEY_HERE',
+];
+
+export function validateGeminiApiKeyValue(rawValue: string | undefined): {
+  valid: boolean;
+  key: string;
+  status: Exclude<GeminiConfigStatusCode, 'init_error'>;
+} {
+  const cleaned = String(rawValue ?? '')
+    .trim()
+    .replace(/^GEMINI_API_KEY=/i, '')
+    .replace(/^['"]+|['"]+$/g, '')
+    .trim();
+
+  if (!cleaned) {
+    return { valid: false, key: '', status: 'missing' };
+  }
+  const upper = cleaned.toUpperCase();
+  if (
+    GEMINI_PLACEHOLDER_PATTERNS.includes(upper) ||
+    (cleaned.startsWith('<') && cleaned.endsWith('>'))
+  ) {
+    return { valid: false, key: '', status: 'placeholder' };
+  }
+  if (cleaned.length < 16 || /\s/.test(cleaned)) {
+    return { valid: false, key: '', status: 'invalid_format' };
+  }
+  return { valid: true, key: cleaned, status: 'configured' };
+}
+
 let cachedGeminiClient: GoogleGenAI | null | undefined;
+let cachedGeminiClientKey = '';
 let geminiInitError: string | null = null;
+
+function getGeminiConfigStatus(): {
+  configured: boolean;
+  status: GeminiConfigStatusCode;
+  code: string;
+  errorMessage: string;
+  primaryModel: string;
+  fallbackModel: string;
+} {
+  const validated = validateGeminiApiKeyValue(process.env.GEMINI_API_KEY);
+  if (!validated.valid) {
+    if (validated.status === 'placeholder') {
+      return {
+        configured: false,
+        status: 'placeholder',
+        code: 'GEMINI_PLACEHOLDER_KEY',
+        errorMessage:
+          'AI Product Scanner is not configured (GEMINI_API_KEY is still set to a placeholder value). Set a valid key in server environment variables or fill in the product details manually.',
+        primaryModel: GEMINI_PRIMARY_MODEL,
+        fallbackModel: GEMINI_FALLBACK_MODEL,
+      };
+    }
+    if (validated.status === 'invalid_format') {
+      return {
+        configured: false,
+        status: 'invalid_format',
+        code: 'GEMINI_INVALID_KEY_FORMAT',
+        errorMessage:
+          'AI Product Scanner configuration is invalid (GEMINI_API_KEY format is incorrect). Update GEMINI_API_KEY in server environment variables or fill in the product details manually.',
+        primaryModel: GEMINI_PRIMARY_MODEL,
+        fallbackModel: GEMINI_FALLBACK_MODEL,
+      };
+    }
+    return {
+      configured: false,
+      status: 'missing',
+      code: 'GEMINI_NOT_CONFIGURED',
+      errorMessage:
+        'AI Product Scanner is not configured (GEMINI_API_KEY missing). Add GEMINI_API_KEY to your server environment variables / Secrets, or fill in the product details manually.',
+      primaryModel: GEMINI_PRIMARY_MODEL,
+      fallbackModel: GEMINI_FALLBACK_MODEL,
+    };
+  }
+  if (cachedGeminiClientKey === validated.key && geminiInitError) {
+    return {
+      configured: false,
+      status: 'init_error',
+      code: 'GEMINI_INIT_ERROR',
+      errorMessage:
+        'AI Product Scanner failed to initialize on the server. Please check GEMINI_API_KEY configuration or enter product details manually.',
+      primaryModel: GEMINI_PRIMARY_MODEL,
+      fallbackModel: GEMINI_FALLBACK_MODEL,
+    };
+  }
+  return {
+    configured: true,
+    status: 'configured',
+    code: 'OK',
+    errorMessage: '',
+    primaryModel: GEMINI_PRIMARY_MODEL,
+    fallbackModel: GEMINI_FALLBACK_MODEL,
+  };
+}
+
 function getGeminiClient(): GoogleGenAI | null {
-  if (cachedGeminiClient !== undefined) return cachedGeminiClient;
-  if (!geminiApiKey) {
+  const validated = validateGeminiApiKeyValue(process.env.GEMINI_API_KEY);
+  if (!validated.valid) {
     cachedGeminiClient = null;
+    cachedGeminiClientKey = '';
     geminiInitError = null;
     return null;
   }
+  if (cachedGeminiClient !== undefined && cachedGeminiClientKey === validated.key) {
+    return cachedGeminiClient;
+  }
+  cachedGeminiClientKey = validated.key;
   try {
     cachedGeminiClient = new GoogleGenAI({
-      apiKey: geminiApiKey,
+      apiKey: validated.key,
       httpOptions: {
         headers: {
           'User-Agent': 'aistudio-build',
@@ -2081,7 +2190,8 @@ export function createApiApp(): express.Express {
 
   const buildHealthPayload = () => {
     const stripeReady = Boolean(stripeSecretKey && !stripeInitError);
-    const geminiReady = Boolean(geminiApiKey && !geminiInitError);
+    const geminiStatus = getGeminiConfigStatus();
+    const geminiReady = geminiStatus.configured;
     const sdkErrors: string[] = [];
     if (adminAppInitError) sdkErrors.push(`firebase-admin: ${redactSensitiveText(adminAppInitError)}`);
     if (adminAuthInitError) sdkErrors.push(`firebase-auth: ${redactSensitiveText(adminAuthInitError)}`);
@@ -2110,6 +2220,13 @@ export function createApiApp(): express.Express {
           ok: true,
           expressReady: true,
           sharpPackagePresent: isSharpResolvable(),
+        },
+        ai: {
+          configured: geminiReady,
+          status: geminiStatus.status,
+          envVarName: 'GEMINI_API_KEY',
+          primaryModel: geminiStatus.primaryModel,
+          fallbackModel: geminiStatus.fallbackModel,
         },
         firebase: {
           projectId: firebaseConfig.projectId,
@@ -3185,9 +3302,12 @@ export function createApiApp(): express.Express {
 
   async function handleAiProductVisionRoute(req: AuthedRequest, res: express.Response) {
     if (!getGeminiClient()) {
+      const status = getGeminiConfigStatus();
       res.status(503).json({
         configured: false,
-        error: 'AI Product Scanner is not configured (GEMINI_API_KEY missing). You can fill in the product details manually.',
+        code: status.code,
+        status: status.status,
+        error: status.errorMessage,
       });
       return;
     }
@@ -3376,9 +3496,15 @@ export function createApiApp(): express.Express {
     }
 
     if (!activeGemini) {
+      const status = getGeminiConfigStatus();
       res.status(503).json({
         configured: false,
-        error: 'AI Smart Auto-Fill is not configured (GEMINI_API_KEY missing on server). Please enter product details manually.',
+        code: status.code,
+        status: status.status,
+        error:
+          status.status === 'missing'
+            ? 'AI Smart Auto-Fill is not configured (GEMINI_API_KEY missing on server). Add GEMINI_API_KEY to server environment variables / Secrets, or enter product details manually.'
+            : status.errorMessage,
       });
       return;
     }

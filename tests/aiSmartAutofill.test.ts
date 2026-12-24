@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import test from 'node:test';
 import { GoogleGenAI } from '@google/genai';
-import { createApiApp } from '../server/apiApp';
+import { createApiApp, validateGeminiApiKeyValue } from '../server/apiApp';
 import { lookupProductByBarcode } from '../server/barcodeLookupService';
 
 async function startTempServer() {
@@ -37,9 +37,81 @@ test('POST /api/ai/autofill-product-by-name is mounted and never crashes /api/he
   try {
     const health = await fetch(`${srv.baseUrl}/api/health`);
     assert.equal(health.status, 200);
-    const json = (await health.json()) as { status?: string; ok?: boolean };
+    const json = (await health.json()) as {
+      status?: string;
+      ok?: boolean;
+      diagnostics?: { ai?: { envVarName?: string; primaryModel?: string; status?: string } };
+    };
     assert.equal(json.ok, true);
+    assert.equal(json.diagnostics?.ai?.envVarName, 'GEMINI_API_KEY');
+    assert.equal(json.diagnostics?.ai?.primaryModel, 'gemini-3.5-flash-lite');
   } finally {
+    await srv.close();
+  }
+});
+
+test('validateGeminiApiKeyValue rejects missing, placeholder, and malformed keys and accepts valid keys', () => {
+  assert.deepEqual(validateGeminiApiKeyValue(''), { valid: false, key: '', status: 'missing' });
+  assert.deepEqual(validateGeminiApiKeyValue(undefined), { valid: false, key: '', status: 'missing' });
+  assert.deepEqual(validateGeminiApiKeyValue('MY_GEMINI_API_KEY'), {
+    valid: false,
+    key: '',
+    status: 'placeholder',
+  });
+  assert.deepEqual(validateGeminiApiKeyValue('<paste-key-here>'), {
+    valid: false,
+    key: '',
+    status: 'placeholder',
+  });
+  assert.deepEqual(validateGeminiApiKeyValue('short'), {
+    valid: false,
+    key: '',
+    status: 'invalid_format',
+  });
+  assert.deepEqual(validateGeminiApiKeyValue('invalid key with spaces 123456'), {
+    valid: false,
+    key: '',
+    status: 'invalid_format',
+  });
+  const ok = validateGeminiApiKeyValue('  GEMINI_API_KEY="AIzaTestDummyFormatKey1234567890"  ');
+  assert.equal(ok.valid, true);
+  assert.equal(ok.status, 'configured');
+  assert.equal(ok.key, 'AIzaTestDummyFormatKey1234567890');
+});
+
+test('/api/health updates aiConfigured dynamically when GEMINI_API_KEY changes at runtime', async () => {
+  const prevKey = process.env.GEMINI_API_KEY;
+  const srv = await startTempServer();
+  try {
+    delete process.env.GEMINI_API_KEY;
+    const hMissing = (await (await fetch(`${srv.baseUrl}/api/health`)).json()) as {
+      aiConfigured?: boolean;
+      diagnostics?: { ai?: { status?: string } };
+    };
+    assert.equal(hMissing.aiConfigured, false);
+    assert.equal(hMissing.diagnostics?.ai?.status, 'missing');
+
+    process.env.GEMINI_API_KEY = 'MY_GEMINI_API_KEY';
+    const hPlaceholder = (await (await fetch(`${srv.baseUrl}/api/health`)).json()) as {
+      aiConfigured?: boolean;
+      diagnostics?: { ai?: { status?: string } };
+    };
+    assert.equal(hPlaceholder.aiConfigured, false);
+    assert.equal(hPlaceholder.diagnostics?.ai?.status, 'placeholder');
+
+    process.env.GEMINI_API_KEY = 'AIzaTestDynamicRuntimeKey1234567890';
+    const hConfigured = (await (await fetch(`${srv.baseUrl}/api/health`)).json()) as {
+      aiConfigured?: boolean;
+      diagnostics?: { ai?: { status?: string } };
+    };
+    assert.equal(hConfigured.aiConfigured, true);
+    assert.equal(hConfigured.diagnostics?.ai?.status, 'configured');
+  } finally {
+    if (prevKey === undefined) {
+      delete process.env.GEMINI_API_KEY;
+    } else {
+      process.env.GEMINI_API_KEY = prevKey;
+    }
     await srv.close();
   }
 });

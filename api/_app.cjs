@@ -71571,7 +71571,7 @@ var require_namespace = __commonJS({
     var Field = require_field();
     var util = require_util3();
     var OneOf = require_oneof();
-    var Type3;
+    var Type2;
     var Service;
     var Enum;
     Namespace.fromJSON = function fromJSON(name, json3, depth) {
@@ -71641,7 +71641,7 @@ var require_namespace = __commonJS({
           nested = nestedJson[names[i2]];
           ns.add(
             // most to least likely
-            (nested.fields !== void 0 ? Type3.fromJSON : nested.values !== void 0 ? Enum.fromJSON : nested.methods !== void 0 ? Service.fromJSON : nested.id !== void 0 ? Field.fromJSON : Namespace.fromJSON)(names[i2], nested, depth + 1)
+            (nested.fields !== void 0 ? Type2.fromJSON : nested.values !== void 0 ? Enum.fromJSON : nested.methods !== void 0 ? Service.fromJSON : nested.id !== void 0 ? Field.fromJSON : Namespace.fromJSON)(names[i2], nested, depth + 1)
           );
         }
       }
@@ -71656,7 +71656,7 @@ var require_namespace = __commonJS({
       throw Error("no such enum: " + name);
     };
     Namespace.prototype.add = function add(object2) {
-      if (!(object2 instanceof Field && object2.extend !== void 0 || object2 instanceof Type3 || object2 instanceof OneOf || object2 instanceof Enum || object2 instanceof Service || object2 instanceof Namespace))
+      if (!(object2 instanceof Field && object2.extend !== void 0 || object2 instanceof Type2 || object2 instanceof OneOf || object2 instanceof Enum || object2 instanceof Service || object2 instanceof Namespace))
         throw TypeError("object must be a valid nested object");
       if (object2.name === "__proto__")
         return this;
@@ -71665,7 +71665,7 @@ var require_namespace = __commonJS({
       else {
         var prev = this.get(object2.name);
         if (prev) {
-          if (prev instanceof Namespace && object2 instanceof Namespace && !(prev instanceof Type3 || prev instanceof Service)) {
+          if (prev instanceof Namespace && object2 instanceof Namespace && !(prev instanceof Type2 || prev instanceof Service)) {
             var nested = prev.nestedArray;
             for (var i2 = 0; i2 < nested.length; ++i2)
               object2.add(nested[i2]);
@@ -71678,7 +71678,7 @@ var require_namespace = __commonJS({
         }
       }
       this.nested[object2.name] = object2;
-      if (!(this instanceof Type3 || this instanceof Service || this instanceof Enum || this instanceof Field)) {
+      if (!(this instanceof Type2 || this instanceof Service || this instanceof Enum || this instanceof Field)) {
         if (!object2._edition) {
           object2._edition = object2._defaultEdition;
         }
@@ -71809,7 +71809,7 @@ var require_namespace = __commonJS({
       return exact;
     };
     Namespace.prototype.lookupType = function lookupType(path4) {
-      var found = this.lookup(path4, [Type3]);
+      var found = this.lookup(path4, [Type2]);
       if (!found)
         throw Error("no such type: " + path4);
       return found;
@@ -71821,7 +71821,7 @@ var require_namespace = __commonJS({
       return found;
     };
     Namespace.prototype.lookupTypeOrEnum = function lookupTypeOrEnum(path4) {
-      var found = this.lookup(path4, [Type3, Enum]);
+      var found = this.lookup(path4, [Type2, Enum]);
       if (!found)
         throw Error("no such Type or Enum '" + path4 + "' in " + this);
       return found;
@@ -71833,7 +71833,7 @@ var require_namespace = __commonJS({
       return found;
     };
     Namespace._configure = function(Type_, Service_, Enum_) {
-      Type3 = Type_;
+      Type2 = Type_;
       Service = Service_;
       Enum = Enum_;
     };
@@ -72553,9 +72553,9 @@ var require_wrappers2 = __commonJS({
 var require_type2 = __commonJS({
   "node_modules/protobufjs/src/type.js"(exports2, module2) {
     "use strict";
-    module2.exports = Type3;
+    module2.exports = Type2;
     var Namespace = require_namespace();
-    ((Type3.prototype = Object.create(Namespace.prototype)).constructor = Type3).className = "Type";
+    ((Type2.prototype = Object.create(Namespace.prototype)).constructor = Type2).className = "Type";
     var Enum = require_enum();
     var OneOf = require_oneof();
     var Field = require_field();
@@ -72570,7 +72570,7 @@ var require_type2 = __commonJS({
     var verifier = require_verifier();
     var converter = require_converter();
     var wrappers = require_wrappers2();
-    function Type3(name, options) {
+    function Type2(name, options) {
       name = name.replace(/\W/g, "");
       Namespace.call(this, name, options);
       this.fields = {};
@@ -72583,7 +72583,7 @@ var require_type2 = __commonJS({
       this._oneofsArray = null;
       this._ctor = null;
     }
-    Object.defineProperties(Type3.prototype, {
+    Object.defineProperties(Type2.prototype, {
       /**
        * Message fields by id.
        * @name Type#fieldsById
@@ -72634,7 +72634,7 @@ var require_type2 = __commonJS({
        */
       ctor: {
         get: function() {
-          return this._ctor || (this.ctor = Type3.generateConstructor(this)());
+          return this._ctor || (this.ctor = Type2.generateConstructor(this)());
         },
         set: function(ctor) {
           var prototype = ctor.prototype;
@@ -72661,7 +72661,7 @@ var require_type2 = __commonJS({
         }
       }
     });
-    Type3.generateConstructor = function generateConstructor(mtype) {
+    Type2.generateConstructor = function generateConstructor(mtype) {
       var gen = util.codegen(["p"], mtype.name);
       for (var i2 = 0, field; i2 < mtype.fieldsArray.length; ++i2)
         if ((field = mtype._fieldsArray[i2]).map) gen("this%s={}", util.safeProp(field.name));
@@ -72675,12 +72675,12 @@ var require_type2 = __commonJS({
       delete type.verify;
       return type;
     }
-    Type3.fromJSON = function fromJSON(name, json3, depth) {
+    Type2.fromJSON = function fromJSON(name, json3, depth) {
       if (depth === void 0)
         depth = 0;
       if (depth > util.nestingLimit)
         throw Error("max depth exceeded");
-      var type = new Type3(name, json3.options);
+      var type = new Type2(name, json3.options);
       type.extensions = json3.extensions;
       type.reserved = json3.reserved;
       var names = Object.keys(json3.fields), i2 = 0;
@@ -72696,7 +72696,7 @@ var require_type2 = __commonJS({
           var nested = json3.nested[names[i2]];
           type.add(
             // most to least likely
-            (nested.id !== void 0 ? Field.fromJSON : nested.fields !== void 0 ? Type3.fromJSON : nested.values !== void 0 ? Enum.fromJSON : nested.methods !== void 0 ? Service.fromJSON : Namespace.fromJSON)(names[i2], nested, depth + 1)
+            (nested.id !== void 0 ? Field.fromJSON : nested.fields !== void 0 ? Type2.fromJSON : nested.values !== void 0 ? Enum.fromJSON : nested.methods !== void 0 ? Service.fromJSON : Namespace.fromJSON)(names[i2], nested, depth + 1)
           );
         }
       if (json3.extensions && json3.extensions.length)
@@ -72712,7 +72712,7 @@ var require_type2 = __commonJS({
       type._defaultEdition = "proto3";
       return type;
     };
-    Type3.prototype.toJSON = function toJSON(toJSONOptions) {
+    Type2.prototype.toJSON = function toJSON(toJSONOptions) {
       var inherited = Namespace.prototype.toJSON.call(this, toJSONOptions);
       var keepComments = toJSONOptions ? Boolean(toJSONOptions.keepComments) : false;
       return util.toObject([
@@ -72738,7 +72738,7 @@ var require_type2 = __commonJS({
         keepComments ? this.comment : void 0
       ]);
     };
-    Type3.prototype.resolveAll = function resolveAll() {
+    Type2.prototype.resolveAll = function resolveAll() {
       if (!this._needsRecursiveResolve) return this;
       Namespace.prototype.resolveAll.call(this);
       var oneofs = this.oneofsArray;
@@ -72750,7 +72750,7 @@ var require_type2 = __commonJS({
         fields[i2++].resolve();
       return this;
     };
-    Type3.prototype._resolveFeaturesRecursive = function _resolveFeaturesRecursive(edition) {
+    Type2.prototype._resolveFeaturesRecursive = function _resolveFeaturesRecursive(edition) {
       if (!this._needsRecursiveFeatureResolution) return this;
       edition = this._edition || edition;
       Namespace.prototype._resolveFeaturesRecursive.call(this, edition);
@@ -72762,7 +72762,7 @@ var require_type2 = __commonJS({
       });
       return this;
     };
-    Type3.prototype.get = function get(name) {
+    Type2.prototype.get = function get(name) {
       if (Object.prototype.hasOwnProperty.call(this.fields, name))
         return this.fields[name];
       if (this.oneofs && Object.prototype.hasOwnProperty.call(this.oneofs, name))
@@ -72771,7 +72771,7 @@ var require_type2 = __commonJS({
         return this.nested[name];
       return null;
     };
-    Type3.prototype.add = function add(object2) {
+    Type2.prototype.add = function add(object2) {
       if (this.get(object2.name))
         throw Error("duplicate name '" + object2.name + "' in " + this);
       if (object2 instanceof Field && object2.extend === void 0) {
@@ -72806,7 +72806,7 @@ var require_type2 = __commonJS({
       }
       return Namespace.prototype.add.call(this, object2);
     };
-    Type3.prototype.remove = function remove(object2) {
+    Type2.prototype.remove = function remove(object2) {
       if (object2 instanceof Field && object2.extend === void 0) {
         if (!this.fields || this.fields[object2.name] !== object2)
           throw Error(object2 + " is not a member of " + this);
@@ -72825,16 +72825,16 @@ var require_type2 = __commonJS({
       }
       return Namespace.prototype.remove.call(this, object2);
     };
-    Type3.prototype.isReservedId = function isReservedId(id) {
+    Type2.prototype.isReservedId = function isReservedId(id) {
       return Namespace.isReservedId(this.reserved, id);
     };
-    Type3.prototype.isReservedName = function isReservedName(name) {
+    Type2.prototype.isReservedName = function isReservedName(name) {
       return Namespace.isReservedName(this.reserved, name);
     };
-    Type3.prototype.create = function create(properties) {
+    Type2.prototype.create = function create(properties) {
       return new this.ctor(properties);
     };
-    Type3.prototype.setup = function setup() {
+    Type2.prototype.setup = function setup() {
       var fullName = this.fullName, types3 = [];
       for (var i2 = 0; i2 < /* initializes */
       this.fieldsArray.length; ++i2)
@@ -72871,30 +72871,30 @@ var require_type2 = __commonJS({
       }
       return this;
     };
-    Type3.prototype.encode = function encode_setup(message, writer) {
+    Type2.prototype.encode = function encode_setup(message, writer) {
       return this.setup().encode.apply(this, arguments);
     };
-    Type3.prototype.encodeDelimited = function encodeDelimited(message, writer) {
+    Type2.prototype.encodeDelimited = function encodeDelimited(message, writer) {
       return this.encode(message, writer && writer.len ? writer.fork() : writer).ldelim();
     };
-    Type3.prototype.decode = function decode_setup(reader, length, end, depth) {
+    Type2.prototype.decode = function decode_setup(reader, length, end, depth) {
       return this.setup().decode(reader, length, end, depth);
     };
-    Type3.prototype.decodeDelimited = function decodeDelimited(reader) {
+    Type2.prototype.decodeDelimited = function decodeDelimited(reader) {
       if (!(reader instanceof Reader))
         reader = Reader.create(reader);
       return this.decode(reader, reader.uint32());
     };
-    Type3.prototype.verify = function verify_setup(message, depth) {
+    Type2.prototype.verify = function verify_setup(message, depth) {
       return this.setup().verify(message, depth);
     };
-    Type3.prototype.fromObject = function fromObject(object2, depth) {
+    Type2.prototype.fromObject = function fromObject(object2, depth) {
       return this.setup().fromObject(object2, depth);
     };
-    Type3.prototype.toObject = function toObject(message, options) {
+    Type2.prototype.toObject = function toObject(message, options) {
       return this.setup().toObject.apply(this, arguments);
     };
-    Type3.d = function decorateType(typeName) {
+    Type2.d = function decorateType(typeName) {
       return function typeDecorator(target) {
         util.decorateType(target, typeName);
       };
@@ -72913,7 +72913,7 @@ var require_root = __commonJS({
     var Enum = require_enum();
     var OneOf = require_oneof();
     var util = require_util3();
-    var Type3;
+    var Type2;
     var parse4;
     var common;
     function Root(options) {
@@ -73104,7 +73104,7 @@ var require_root = __commonJS({
         if (exposeRe.test(object2.name))
           object2.parent[object2.name] = object2.values;
       } else if (!(object2 instanceof OneOf)) {
-        if (object2 instanceof Type3)
+        if (object2 instanceof Type2)
           for (var i2 = 0; i2 < this.deferred.length; )
             if (tryHandleExtension(this, this.deferred[i2]))
               this.deferred.splice(i2, 1);
@@ -73116,7 +73116,7 @@ var require_root = __commonJS({
         if (exposeRe.test(object2.name))
           object2.parent[object2.name] = object2;
       }
-      if (object2 instanceof Type3 || object2 instanceof Enum || object2 instanceof Field) {
+      if (object2 instanceof Type2 || object2 instanceof Enum || object2 instanceof Field) {
         this._fullyQualifiedObjects[object2.fullName] = object2;
       }
     };
@@ -73151,7 +73151,7 @@ var require_root = __commonJS({
       delete this._fullyQualifiedObjects[object2.fullName];
     };
     Root._configure = function(Type_, parse_, common_) {
-      Type3 = Type_;
+      Type2 = Type_;
       parse4 = parse_;
       common = common_;
     };
@@ -73164,7 +73164,7 @@ var require_util3 = __commonJS({
     "use strict";
     var util = module2.exports = require_minimal();
     var roots = require_roots();
-    var Type3;
+    var Type2;
     var Enum;
     util.codegen = require_codegen();
     util.fetch = require_fetch();
@@ -73226,9 +73226,9 @@ var require_util3 = __commonJS({
         }
         return ctor.$type;
       }
-      if (!Type3)
-        Type3 = require_type2();
-      var type = new Type3(typeName || ctor.name);
+      if (!Type2)
+        Type2 = require_type2();
+      var type = new Type2(typeName || ctor.name);
       util.decorateRoot.add(type);
       type.ctor = ctor;
       Object.defineProperty(ctor, "$type", { value: type, enumerable: false });
@@ -73469,7 +73469,7 @@ var require_field = __commonJS({
     var Enum = require_enum();
     var types3 = require_types();
     var util = require_util3();
-    var Type3;
+    var Type2;
     var ruleRe = /^required|optional|repeated$/;
     Field.fromJSON = function fromJSON(name, json3) {
       var field = new Field(name, json3.id, json3.type, json3.rule, json3.extend, json3.options, json3.comment);
@@ -73532,7 +73532,7 @@ var require_field = __commonJS({
     });
     Object.defineProperty(Field.prototype, "delimited", {
       get: function() {
-        return this.resolvedType instanceof Type3 && this._features.message_encoding === "DELIMITED";
+        return this.resolvedType instanceof Type2 && this._features.message_encoding === "DELIMITED";
       }
     });
     Object.defineProperty(Field.prototype, "packed", {
@@ -73577,7 +73577,7 @@ var require_field = __commonJS({
         return this;
       if ((this.typeDefault = types3.defaults[this.type]) === void 0) {
         this.resolvedType = (this.declaringField ? this.declaringField.parent : this.parent).lookupTypeOrEnum(this.type);
-        if (this.resolvedType instanceof Type3)
+        if (this.resolvedType instanceof Type2)
           this.typeDefault = null;
         else
           this.typeDefault = this.resolvedType.values[Object.keys(this.resolvedType.values)[0]];
@@ -73613,7 +73613,7 @@ var require_field = __commonJS({
         this.defaultValue = util.emptyArray;
       else
         this.defaultValue = this.typeDefault;
-      if (this.parent instanceof Type3)
+      if (this.parent instanceof Type2)
         this.parent.ctor.prototype[this.name] = this.defaultValue;
       return ReflectionObject.prototype.resolve.call(this);
     };
@@ -73627,7 +73627,7 @@ var require_field = __commonJS({
       }
       if (this.parent && types3.defaults[this.type] === void 0) {
         var type = this.parent.get(this.type.split(".").pop());
-        if (type && type instanceof Type3 && type.group) {
+        if (type && type instanceof Type2 && type.group) {
           features.message_encoding = "DELIMITED";
         }
       }
@@ -73651,7 +73651,7 @@ var require_field = __commonJS({
       };
     };
     Field._configure = function configure(Type_) {
-      Type3 = Type_;
+      Type2 = Type_;
     };
   }
 });
@@ -74430,7 +74430,7 @@ var require_parse4 = __commonJS({
     parse4.defaults = { keepCase: false };
     var tokenize = require_tokenize();
     var Root = require_root();
-    var Type3 = require_type2();
+    var Type2 = require_type2();
     var Field = require_field();
     var MapField = require_mapfield();
     var OneOf = require_oneof();
@@ -74699,7 +74699,7 @@ var require_parse4 = __commonJS({
           throw Error("max depth exceeded");
         if (!nameRe.test(token2 = next()))
           throw illegal(token2, "type name");
-        var type = new Type3(token2);
+        var type = new Type2(token2);
         ifBlock(type, function parseType_block(token3) {
           if (parseCommon(type, token3, depth))
             return;
@@ -74800,7 +74800,7 @@ var require_parse4 = __commonJS({
           name = util.ucFirst(name);
         skip("=");
         var id = parseId(next());
-        var type = new Type3(name);
+        var type = new Type2(name);
         type.group = true;
         var field = new Field(fieldName, id, name, rule);
         field.filename = parse4.filename;
@@ -117900,7 +117900,7 @@ var require_descriptor3 = __commonJS({
     var Namespace = $protobuf.Namespace;
     var Root = $protobuf.Root;
     var Enum = $protobuf.Enum;
-    var Type3 = $protobuf.Type;
+    var Type2 = $protobuf.Type;
     var Field = $protobuf.Field;
     var MapField = $protobuf.MapField;
     var OneOf = $protobuf.OneOf;
@@ -117924,7 +117924,7 @@ var require_descriptor3 = __commonJS({
             root.files.push(filePackage.filename = fileDescriptor.name);
           if (fileDescriptor.messageType)
             for (i2 = 0; i2 < fileDescriptor.messageType.length; ++i2)
-              filePackage.add(Type3.fromDescriptor(fileDescriptor.messageType[i2], edition));
+              filePackage.add(Type2.fromDescriptor(fileDescriptor.messageType[i2], edition));
           if (fileDescriptor.enumType)
             for (i2 = 0; i2 < fileDescriptor.enumType.length; ++i2)
               filePackage.add(Enum.fromDescriptor(fileDescriptor.enumType[i2], edition));
@@ -117955,7 +117955,7 @@ var require_descriptor3 = __commonJS({
       if (!(ns instanceof Root))
         file2["package"] = ns.fullName.substring(1);
       for (var i2 = 0, nested; i2 < ns.nestedArray.length; ++i2)
-        if ((nested = ns._nestedArray[i2]) instanceof Type3)
+        if ((nested = ns._nestedArray[i2]) instanceof Type2)
           file2.messageType.push(nested.toDescriptor(edition));
         else if (nested instanceof Enum)
           file2.enumType.push(nested.toDescriptor());
@@ -117971,14 +117971,14 @@ var require_descriptor3 = __commonJS({
         files.push(file2);
     }
     var unnamedMessageIndex = 0;
-    Type3.fromDescriptor = function fromDescriptor(descriptor, edition, nested, depth) {
+    Type2.fromDescriptor = function fromDescriptor(descriptor, edition, nested, depth) {
       if (depth === void 0)
         depth = 0;
       if (depth > $protobuf.util.nestingLimit)
         throw Error("max depth exceeded");
       if (typeof descriptor.length === "number")
         descriptor = exports2.DescriptorProto.decode(descriptor);
-      var type = new Type3(descriptor.name.length ? descriptor.name : "Type" + unnamedMessageIndex++, fromDescriptorOptions(descriptor.options, exports2.MessageOptions)), i2;
+      var type = new Type2(descriptor.name.length ? descriptor.name : "Type" + unnamedMessageIndex++, fromDescriptorOptions(descriptor.options, exports2.MessageOptions)), i2;
       if (!nested)
         type._edition = edition;
       if (descriptor.oneofDecl)
@@ -117996,7 +117996,7 @@ var require_descriptor3 = __commonJS({
           type.add(Field.fromDescriptor(descriptor.extension[i2], edition, true));
       if (descriptor.nestedType)
         for (i2 = 0; i2 < descriptor.nestedType.length; ++i2) {
-          type.add(Type3.fromDescriptor(descriptor.nestedType[i2], edition, true, depth + 1));
+          type.add(Type2.fromDescriptor(descriptor.nestedType[i2], edition, true, depth + 1));
           if (descriptor.nestedType[i2].options && descriptor.nestedType[i2].options.mapEntry)
             type.setOption("map_entry", true);
         }
@@ -118019,7 +118019,7 @@ var require_descriptor3 = __commonJS({
       }
       return type;
     };
-    Type3.prototype.toDescriptor = function toDescriptor(edition) {
+    Type2.prototype.toDescriptor = function toDescriptor(edition) {
       var descriptor = exports2.DescriptorProto.create({ name: this.name }), i2;
       for (i2 = 0; i2 < this.fieldsArray.length; ++i2) {
         var fieldDescriptor;
@@ -118044,7 +118044,7 @@ var require_descriptor3 = __commonJS({
       for (i2 = 0; i2 < this.nestedArray.length; ++i2) {
         if (this._nestedArray[i2] instanceof Field)
           descriptor.field.push(this._nestedArray[i2].toDescriptor(edition));
-        else if (this._nestedArray[i2] instanceof Type3)
+        else if (this._nestedArray[i2] instanceof Type2)
           descriptor.nestedType.push(this._nestedArray[i2].toDescriptor(edition));
         else if (this._nestedArray[i2] instanceof Enum)
           descriptor.enumType.push(this._nestedArray[i2].toDescriptor());
@@ -118159,7 +118159,7 @@ var require_descriptor3 = __commonJS({
         }
       }
       descriptor.extendee = this.extensionField ? this.extensionField.parent.fullName : this.extend;
-      if (this.partOf && this.parent instanceof Type3) {
+      if (this.partOf && this.parent instanceof Type2) {
         if ((descriptor.oneofIndex = this.parent.oneofsArray.indexOf(this.partOf)) < 0)
           throw Error("missing oneof");
       }
@@ -118383,7 +118383,7 @@ var require_descriptor3 = __commonJS({
       }
       if (resolvedType instanceof Enum)
         return 14;
-      if (resolvedType instanceof Type3)
+      if (resolvedType instanceof Type2)
         return delimited ? 10 : 11;
       throw Error("illegal type: " + type);
     }
@@ -118393,7 +118393,7 @@ var require_descriptor3 = __commonJS({
         if ((key = (field = type._fieldsArray[i2]).name) === "uninterpretedOption") continue;
         if (!Object.prototype.hasOwnProperty.call(obj, key)) continue;
         var newKey = underScore(key);
-        if (field.resolvedType instanceof Type3) {
+        if (field.resolvedType instanceof Type2) {
           val[newKey] = fromDescriptorOptionsRecursive(obj[key], field.resolvedType);
         } else if (field.resolvedType instanceof Enum) {
           val[newKey] = field.resolvedType.valuesById[obj[key]];
@@ -118416,7 +118416,7 @@ var require_descriptor3 = __commonJS({
         var newKey = $protobuf.util.camelCase(key);
         if (!Object.prototype.hasOwnProperty.call(type.fields, newKey)) continue;
         var field = type.fields[newKey];
-        if (field.resolvedType instanceof Type3) {
+        if (field.resolvedType instanceof Type2) {
           val[newKey] = toDescriptorOptionsRecursive(obj[key], field.resolvedType);
         } else {
           val[newKey] = obj[key];
@@ -150086,7 +150086,8 @@ var require_messaging2 = __commonJS({
 // server/apiApp.ts
 var apiApp_exports = {};
 __export(apiApp_exports, {
-  createApiApp: () => createApiApp
+  createApiApp: () => createApiApp,
+  validateGeminiApiKeyValue: () => validateGeminiApiKeyValue
 });
 module.exports = __toCommonJS(apiApp_exports);
 var import_express = __toESM(require_express2(), 1);
@@ -172210,15 +172211,15 @@ var SpreadsheetMetadataContentLayer;
   SpreadsheetMetadataContentLayer2["VISUAL"] = "VISUAL";
 })(SpreadsheetMetadataContentLayer || (SpreadsheetMetadataContentLayer = {}));
 var Type;
-(function(Type3) {
-  Type3["TYPE_UNSPECIFIED"] = "TYPE_UNSPECIFIED";
-  Type3["STRING"] = "STRING";
-  Type3["NUMBER"] = "NUMBER";
-  Type3["INTEGER"] = "INTEGER";
-  Type3["BOOLEAN"] = "BOOLEAN";
-  Type3["ARRAY"] = "ARRAY";
-  Type3["OBJECT"] = "OBJECT";
-  Type3["NULL"] = "NULL";
+(function(Type2) {
+  Type2["TYPE_UNSPECIFIED"] = "TYPE_UNSPECIFIED";
+  Type2["STRING"] = "STRING";
+  Type2["NUMBER"] = "NUMBER";
+  Type2["INTEGER"] = "INTEGER";
+  Type2["BOOLEAN"] = "BOOLEAN";
+  Type2["ARRAY"] = "ARRAY";
+  Type2["OBJECT"] = "OBJECT";
+  Type2["NULL"] = "NULL";
 })(Type || (Type = {}));
 var AuthType;
 (function(AuthType2) {
@@ -172292,13 +172293,13 @@ var TextNormalization;
   TextNormalization2["DISABLED"] = "DISABLED";
 })(TextNormalization || (TextNormalization = {}));
 var ThinkingLevel;
-(function(ThinkingLevel3) {
-  ThinkingLevel3["THINKING_LEVEL_UNSPECIFIED"] = "THINKING_LEVEL_UNSPECIFIED";
-  ThinkingLevel3["MINIMAL"] = "MINIMAL";
-  ThinkingLevel3["LOW"] = "LOW";
-  ThinkingLevel3["MEDIUM"] = "MEDIUM";
-  ThinkingLevel3["HIGH"] = "HIGH";
-  ThinkingLevel3["XHIGH"] = "XHIGH";
+(function(ThinkingLevel2) {
+  ThinkingLevel2["THINKING_LEVEL_UNSPECIFIED"] = "THINKING_LEVEL_UNSPECIFIED";
+  ThinkingLevel2["MINIMAL"] = "MINIMAL";
+  ThinkingLevel2["LOW"] = "LOW";
+  ThinkingLevel2["MEDIUM"] = "MEDIUM";
+  ThinkingLevel2["HIGH"] = "HIGH";
+  ThinkingLevel2["XHIGH"] = "XHIGH";
 })(ThinkingLevel || (ThinkingLevel = {}));
 var PersonGeneration;
 (function(PersonGeneration2) {
@@ -221655,20 +221656,99 @@ function handleGeoapifyHttpFailure(status, context) {
     console.warn(`[geoapify:${context}] HTTP ${status}; circuit opened for 5m, falling back to OSM.`);
   }
 }
-var rawGeminiKey = (process.env.GEMINI_API_KEY || "").trim().replace(/^GEMINI_API_KEY=/i, "").replace(/^['"]+|['"]+$/g, "").trim();
-var geminiApiKey = rawGeminiKey && rawGeminiKey !== "MY_GEMINI_API_KEY" ? rawGeminiKey : "";
+var GEMINI_PRIMARY_MODEL = "gemini-3.5-flash-lite";
+var GEMINI_FALLBACK_MODEL = "gemini-helium";
+var GEMINI_PLACEHOLDER_PATTERNS = [
+  "MY_GEMINI_API_KEY",
+  "YOUR_GEMINI_API_KEY",
+  "YOUR_API_KEY",
+  "REPLACE_ME",
+  "CHANGEME",
+  "INSERT_KEY_HERE"
+];
+function validateGeminiApiKeyValue(rawValue) {
+  const cleaned = String(rawValue ?? "").trim().replace(/^GEMINI_API_KEY=/i, "").replace(/^['"]+|['"]+$/g, "").trim();
+  if (!cleaned) {
+    return { valid: false, key: "", status: "missing" };
+  }
+  const upper = cleaned.toUpperCase();
+  if (GEMINI_PLACEHOLDER_PATTERNS.includes(upper) || cleaned.startsWith("<") && cleaned.endsWith(">")) {
+    return { valid: false, key: "", status: "placeholder" };
+  }
+  if (cleaned.length < 16 || /\s/.test(cleaned)) {
+    return { valid: false, key: "", status: "invalid_format" };
+  }
+  return { valid: true, key: cleaned, status: "configured" };
+}
 var cachedGeminiClient;
+var cachedGeminiClientKey = "";
 var geminiInitError = null;
+function getGeminiConfigStatus() {
+  const validated = validateGeminiApiKeyValue(process.env.GEMINI_API_KEY);
+  if (!validated.valid) {
+    if (validated.status === "placeholder") {
+      return {
+        configured: false,
+        status: "placeholder",
+        code: "GEMINI_PLACEHOLDER_KEY",
+        errorMessage: "AI Product Scanner is not configured (GEMINI_API_KEY is still set to a placeholder value). Set a valid key in server environment variables or fill in the product details manually.",
+        primaryModel: GEMINI_PRIMARY_MODEL,
+        fallbackModel: GEMINI_FALLBACK_MODEL
+      };
+    }
+    if (validated.status === "invalid_format") {
+      return {
+        configured: false,
+        status: "invalid_format",
+        code: "GEMINI_INVALID_KEY_FORMAT",
+        errorMessage: "AI Product Scanner configuration is invalid (GEMINI_API_KEY format is incorrect). Update GEMINI_API_KEY in server environment variables or fill in the product details manually.",
+        primaryModel: GEMINI_PRIMARY_MODEL,
+        fallbackModel: GEMINI_FALLBACK_MODEL
+      };
+    }
+    return {
+      configured: false,
+      status: "missing",
+      code: "GEMINI_NOT_CONFIGURED",
+      errorMessage: "AI Product Scanner is not configured (GEMINI_API_KEY missing). Add GEMINI_API_KEY to your server environment variables / Secrets, or fill in the product details manually.",
+      primaryModel: GEMINI_PRIMARY_MODEL,
+      fallbackModel: GEMINI_FALLBACK_MODEL
+    };
+  }
+  if (cachedGeminiClientKey === validated.key && geminiInitError) {
+    return {
+      configured: false,
+      status: "init_error",
+      code: "GEMINI_INIT_ERROR",
+      errorMessage: "AI Product Scanner failed to initialize on the server. Please check GEMINI_API_KEY configuration or enter product details manually.",
+      primaryModel: GEMINI_PRIMARY_MODEL,
+      fallbackModel: GEMINI_FALLBACK_MODEL
+    };
+  }
+  return {
+    configured: true,
+    status: "configured",
+    code: "OK",
+    errorMessage: "",
+    primaryModel: GEMINI_PRIMARY_MODEL,
+    fallbackModel: GEMINI_FALLBACK_MODEL
+  };
+}
 function getGeminiClient() {
-  if (cachedGeminiClient !== void 0) return cachedGeminiClient;
-  if (!geminiApiKey) {
+  const validated = validateGeminiApiKeyValue(process.env.GEMINI_API_KEY);
+  if (!validated.valid) {
     cachedGeminiClient = null;
+    cachedGeminiClientKey = "";
     geminiInitError = null;
     return null;
   }
+  if (cachedGeminiClient !== void 0 && cachedGeminiClientKey === validated.key) {
+    return cachedGeminiClient;
+  }
+  cachedGeminiClientKey = validated.key;
   try {
     cachedGeminiClient = new GoogleGenAI2({
-      apiKey: geminiApiKey,
+      apiKey: validated.key,
       httpOptions: {
         headers: {
           "User-Agent": "aistudio-build"
@@ -222611,7 +222691,8 @@ function createApiApp() {
   };
   const buildHealthPayload = () => {
     const stripeReady = Boolean(stripeSecretKey && !stripeInitError);
-    const geminiReady = Boolean(geminiApiKey && !geminiInitError);
+    const geminiStatus = getGeminiConfigStatus();
+    const geminiReady = geminiStatus.configured;
     const sdkErrors = [];
     if (adminAppInitError) sdkErrors.push(`firebase-admin: ${redactSensitiveText(adminAppInitError)}`);
     if (adminAuthInitError) sdkErrors.push(`firebase-auth: ${redactSensitiveText(adminAuthInitError)}`);
@@ -222639,6 +222720,13 @@ function createApiApp() {
           ok: true,
           expressReady: true,
           sharpPackagePresent: isSharpResolvable()
+        },
+        ai: {
+          configured: geminiReady,
+          status: geminiStatus.status,
+          envVarName: "GEMINI_API_KEY",
+          primaryModel: geminiStatus.primaryModel,
+          fallbackModel: geminiStatus.fallbackModel
         },
         firebase: {
           projectId: firebaseConfig.projectId,
@@ -223543,9 +223631,12 @@ ${linkContext.summaryText}
   }
   async function handleAiProductVisionRoute(req, res) {
     if (!getGeminiClient()) {
+      const status = getGeminiConfigStatus();
       res.status(503).json({
         configured: false,
-        error: "AI Product Scanner is not configured (GEMINI_API_KEY missing). You can fill in the product details manually."
+        code: status.code,
+        status: status.status,
+        error: status.errorMessage
       });
       return;
     }
@@ -223690,9 +223781,12 @@ ${linkContext.summaryText}
       }
     }
     if (!activeGemini) {
+      const status = getGeminiConfigStatus();
       res.status(503).json({
         configured: false,
-        error: "AI Smart Auto-Fill is not configured (GEMINI_API_KEY missing on server). Please enter product details manually."
+        code: status.code,
+        status: status.status,
+        error: status.status === "missing" ? "AI Smart Auto-Fill is not configured (GEMINI_API_KEY missing on server). Add GEMINI_API_KEY to server environment variables / Secrets, or enter product details manually." : status.errorMessage
       });
       return;
     }
@@ -226006,7 +226100,8 @@ ${linkContext.summaryText}
 }
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
-  createApiApp
+  createApiApp,
+  validateGeminiApiKeyValue
 });
 /*! Bundled license information:
 
