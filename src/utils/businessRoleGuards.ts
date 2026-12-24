@@ -29,6 +29,21 @@ export function isApprovedActiveRetailer(shop?: Partial<Shop> | null): boolean {
 }
 
 /**
+ * Active retailer check for OWNER login & dashboard authorization.
+ * Manual approval is removed: newly registered and legacy non-rejected shops
+ * immediately access the Retailer Dashboard. Only Admin-rejected, suspended,
+ * or deactivated accounts are blocked.
+ */
+export function isApprovedOwnerShop(shop?: Partial<Shop> | null): boolean {
+  if (!shop || !shop.id) return false;
+  const notRejected = shop.kycStatus !== 'rejected';
+  const notBlocked =
+    shop.accountStatus !== 'suspended' &&
+    shop.accountStatus !== 'deactivated';
+  return notRejected && notBlocked;
+}
+
+/**
  * Approved & active distributor check.
  * Distributors only unlock directory access and B2B retailer visibility when approved & active.
  */
@@ -42,6 +57,21 @@ export function isApprovedActiveDistributor(dist?: Partial<Distributor> | null):
     dist.accountStatus !== 'suspended' &&
     dist.accountStatus !== 'deactivated';
   return approved && active;
+}
+
+/**
+ * Active distributor check for OWNER login & dashboard authorization.
+ * Manual approval is removed: newly registered and legacy non-rejected distributors
+ * immediately access the Distributor Dashboard. Only Admin-rejected, suspended,
+ * or deactivated accounts are blocked.
+ */
+export function isApprovedOwnerDistributor(dist?: Partial<Distributor> | null): boolean {
+  if (!dist || !dist.id) return false;
+  const notRejected = dist.kycStatus !== 'rejected';
+  const notBlocked =
+    dist.accountStatus !== 'suspended' &&
+    dist.accountStatus !== 'deactivated';
+  return notRejected && notBlocked;
 }
 
 export function filterApprovedActiveRetailers(shops: Shop[]): Shop[] {

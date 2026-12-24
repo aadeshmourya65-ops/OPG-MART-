@@ -462,5 +462,105 @@ test('9. Preflight rules validator passes for mat-mxres77e-1-2c1b98a9dc51 and ca
   assert.equal(issues.includes('disallowed key: unexpectedShadowField'), true);
 });
 
+test('10. Extended validator matches nested firestore.rules isValidMaterial checks and passes full Google-owner payload', () => {
+  const ownerUid = 'pXiryHfbBYhPUb1MZuxtd0XYoz43';
+  const shopId = 'shop-1798119831422';
+  const matId = 'mat-my1m58e7-1-00e20fcc4667';
+  const mat = makeBaseMaterial({
+    id: matId,
+    shopId,
+    ownerUid,
+    photoUrl: 'https://firebasestorage.googleapis.com/v0/b/opg-marts.firebasestorage.app/o/front.webp?alt=media',
+    photoUrls: [
+      'https://firebasestorage.googleapis.com/v0/b/opg-marts.firebasestorage.app/o/front.webp?alt=media',
+    ],
+    catalogPhotos: [
+      {
+        id: 'cp-1',
+        angleKey: 'studio-front',
+        label: 'Main Front Photo',
+        url: 'https://firebasestorage.googleapis.com/v0/b/opg-marts.firebasestorage.app/o/front.webp?alt=media',
+        approved: true,
+        sourceType: 'studio-enhanced',
+      },
+    ],
+    deliveryAvailable: true,
+    aiAssisted: true,
+    aiPhotoshootUsed: true,
+    confirmedByRetailer: true,
+    gstInclusive: true,
+    searchKeywords: ['cement', 'ultratech', '50kg'],
+    fieldsRequiringConfirmation: [],
+  });
 
+  const { safeShopId, payload } = buildMaterialWritePayload(mat, 'create', ownerUid);
+  assert.deepEqual(validateMaterialPayloadAgainstRules(payload, safeShopId, 'create'), []);
 
+  // Nested violations that older validator missed must now be caught before Firestore write
+  assert.ok(
+    validateMaterialPayloadAgainstRules({ ...payload, ownerUid: 'bad uid!' }, safeShopId, 'create').some((i) =>
+      i.includes('ownerUid')
+    )
+  );
+  assert.ok(
+    validateMaterialPayloadAgainstRules(
+      { ...payload, specifications: [{ label: 'Grade', value: 'PPC', extraKey: 'nope' }] },
+      safeShopId,
+      'create'
+    ).some((i) => i.includes('specifications[0] disallowed key: extraKey'))
+  );
+  assert.ok(
+    validateMaterialPayloadAgainstRules(
+      { ...payload, catalogPhotos: [{ id: 'cp-1', angleKey: 'front', label: 'Main', url: 'https://x.com/a.jpg' }] },
+      safeShopId,
+      'create'
+    ).some((i) => i.includes('catalogPhotos[0] missing required key: approved'))
+  );
+  assert.ok(
+    validateMaterialPayloadAgainstRules(
+      { ...payload, variants: [{ id: 'v1', label: '50kg', saleRate: -10, stock: 5 }] },
+      safeShopId,
+      'create'
+    ).some((i) => i.includes('variants[0].saleRate invalid'))
+  );
+  assert.ok(
+    validateMaterialPayloadAgainstRules(
+      { ...payload, deliveryAvailable: 'yes' },
+      safeShopId,
+      'create'
+    ).some((i) => i.includes('deliveryAvailable must be boolean'))
+  );
+  assert.ok(
+    validateMaterialPayloadAgainstRules(
+      { ...payload, features: ['ok', 'x'.repeat(300)] },
+      safeShopId,
+      'create'
+    ).some((i) => i.includes('features[1] byte length'))
+  );
+  assert.ok(
+    validateMaterialPayloadAgainstRules(
+      { ...payload, photoUrls: Array.from({ length: 13 }, (_, i) => `https://x.com/${i}.jpg`) },
+      safeShopId,
+      'create'
+    ).some((i) => i.includes('photoUrls length 13 exceeds 12'))
+  );
+});
+
+test('11. Material idempotent update repairs legacy non-timestamp createdAt & tracks exact write op', () => {
+  const fsServiceSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/services/firestoreService.ts'),
+    'utf8'
+  );
+  assert.match(
+    fsServiceSrc,
+    /updatePayload\.createdAt = isFirestoreTimestampLike\(existingData\.createdAt\)\s*\?\s*existingData\.createdAt\s*:\s*serverTimestamp\(\);/
+  );
+  assert.match(
+    fsServiceSrc,
+    /payload\.createdAt = isFirestoreTimestampLike\(existingData\.createdAt\)\s*\?\s*existingData\.createdAt\s*:\s*serverTimestamp\(\);/
+  );
+  assert.match(fsServiceSrc, /const trimmedExistingOwnerUid = String\(existingData\.ownerUid \|\| ''\)\.trim\(\);/);
+  assert.match(fsServiceSrc, /validateMaterialPayloadAgainstRules\(updatePayload,\s*safeShopId,\s*'update'\)/);
+  assert.match(fsServiceSrc, /handleFirestoreError\(err,\s*lastWriteOp,\s*path\);/);
+  assert.match(fsServiceSrc, /ownerUidMatchesServerShop:/);
+});

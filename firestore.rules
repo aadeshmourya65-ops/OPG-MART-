@@ -782,7 +782,7 @@ service cloud.firestore {
         && isAuthenticatedUser()
         && isValidUser(incoming())
         && incoming().uid == userId
-        && (!('uid' in existing()) || incoming().uid == existing().uid)
+        && (!('uid' in existing()) || existing().uid == '' || incoming().uid == existing().uid)
         && (
           ('createdAt' in existing() && existing().createdAt is timestamp && incoming().createdAt == existing().createdAt)
           || ((!('createdAt' in existing()) || !(existing().createdAt is timestamp)) && incoming().createdAt == request.time)
@@ -870,8 +870,8 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           (
-            incoming().verified == false
-            && incoming().kycStatus == 'pending'
+            incoming().verified == true
+            && incoming().kycStatus == 'verified'
             && (!('accountStatus' in incoming()) || incoming().accountStatus == 'active')
             && !('adminNote' in incoming())
           )
@@ -1103,8 +1103,8 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           (
-            incoming().verified == false
-            && incoming().kycStatus == 'pending'
+            incoming().verified == true
+            && incoming().kycStatus == 'verified'
             && incoming().active == true
             && (!('accountStatus' in incoming()) || incoming().accountStatus == 'active')
             && !('adminNote' in incoming())
@@ -1228,12 +1228,6 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/distributors/$(incoming().distributorId)).data.ownerUid == incoming().distributorOwnerUid
         && exists(/databases/$(database)/documents/shops/$(incoming().shopId))
         && get(/databases/$(database)/documents/shops/$(incoming().shopId)).data.ownerUid == request.auth.uid
-        && (
-          ('kycStatus' in get(/databases/$(database)/documents/shops/$(incoming().shopId)).data
-            && get(/databases/$(database)/documents/shops/$(incoming().shopId)).data.kycStatus == 'verified')
-          || ('verified' in get(/databases/$(database)/documents/shops/$(incoming().shopId)).data
-            && get(/databases/$(database)/documents/shops/$(incoming().shopId)).data.verified == true)
-        )
         && (!('kycStatus' in get(/databases/$(database)/documents/shops/$(incoming().shopId)).data)
           || get(/databases/$(database)/documents/shops/$(incoming().shopId)).data.kycStatus != 'rejected')
         && (!('accountStatus' in get(/databases/$(database)/documents/shops/$(incoming().shopId)).data)
@@ -1257,14 +1251,10 @@ service cloud.firestore {
               (
                 existing().distributorOwnerUid == request.auth.uid
                 && exists(/databases/$(database)/documents/distributors/$(existing().distributorId))
-                && (
-                  ('kycStatus' in get(/databases/$(database)/documents/distributors/$(existing().distributorId)).data
-                    && get(/databases/$(database)/documents/distributors/$(existing().distributorId)).data.kycStatus == 'verified')
-                  || ('verified' in get(/databases/$(database)/documents/distributors/$(existing().distributorId)).data
-                    && get(/databases/$(database)/documents/distributors/$(existing().distributorId)).data.verified == true)
-                )
                 && (!('kycStatus' in get(/databases/$(database)/documents/distributors/$(existing().distributorId)).data)
                   || get(/databases/$(database)/documents/distributors/$(existing().distributorId)).data.kycStatus != 'rejected')
+                && (!('accountStatus' in get(/databases/$(database)/documents/distributors/$(existing().distributorId)).data)
+                  || get(/databases/$(database)/documents/distributors/$(existing().distributorId)).data.accountStatus == 'active')
                 && incoming().diff(existing()).affectedKeys().hasOnly([
                   'status', 'timeline', 'dispatchNote', 'updatedAt'
                 ])

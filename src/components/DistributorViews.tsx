@@ -771,9 +771,10 @@ export const DistributorRegistrationView: React.FC<DistributorRegistrationViewPr
         lat: resolvedLat,
         lng: resolvedLng,
         locationSource: resolvedSource,
-        verified: isNew ? false : existing.verified,
-        kycStatus: isNew ? 'pending' : existing.kycStatus,
+        verified: isNew ? true : existing.verified,
+        kycStatus: isNew ? 'verified' : existing.kycStatus,
         active: isNew ? true : existing.active,
+        ...(isNew ? { accountStatus: 'active' as const } : {}),
       };
       await onComplete(distRecord, isNew);
       clearFormDraft(distDraftKey);

@@ -162,6 +162,7 @@ interface AccessDeniedViewProps {
   onGoHome: () => void;
   onOpenRoleSelector: () => void;
   onSignOut?: () => Promise<void> | void;
+  onRetry?: () => Promise<void> | void;
 }
 
 export const AccessDeniedView: React.FC<AccessDeniedViewProps> = ({
@@ -170,20 +171,36 @@ export const AccessDeniedView: React.FC<AccessDeniedViewProps> = ({
   onGoHome,
   onOpenRoleSelector,
   onSignOut,
+  onRetry,
 }) => {
   const { language } = useLanguage();
   const isHi = language === 'hi';
 
   const getMessage = () => {
+    if (evaluation.detailMessage) {
+      return evaluation.detailMessage;
+    }
     switch (evaluation.deniedReason) {
       case 'pending_retailer':
         return isHi
-          ? 'आपका रिटेलर आवेदन अभी एडमिन स्वीकृति के लिए लंबित है। स्वीकृति के बाद ही रिटेलर डैशबोर्ड खुलेगा।'
-          : 'Your Retailer application is pending Admin approval. You cannot access the Retailer Dashboard until approved.';
+          ? 'आपका रिटेलर खाता वर्तमान में एडमिन द्वारा निलंबित, अस्वीकृत या निष्क्रिय किया गया है। सहायता के लिए एडमिन से संपर्क करें।'
+          : 'Your Retailer account is currently suspended, rejected, or deactivated by Admin. Please contact support to reactivate it.';
       case 'pending_distributor':
         return isHi
-          ? 'आपका डिस्ट्रीब्यूटर आवेदन अभी एडमिन स्वीकृति के लिए लंबित है। स्वीकृति के बाद ही डिस्ट्रीब्यूटर डैशबोर्ड खुलेगा।'
-          : 'Your Distributor application is pending Admin approval. You cannot access the Distributor Dashboard until approved.';
+          ? 'आपका डिस्ट्रीब्यूटर खाता वर्तमान में एडमिन द्वारा निलंबित, अस्वीकृत या निष्क्रिय किया गया है। सहायता के लिए एडमिन से संपर्क करें।'
+          : 'Your Distributor account is currently suspended, rejected, or deactivated by Admin. Please contact support to reactivate it.';
+      case 'missing_profile':
+        return isHi
+          ? 'आपके खाते का Firestore उपयोगकर्ता दस्तावेज़ (users/{uid}) नहीं मिला। सुरक्षा कारणों से Customer Dashboard नहीं खोला गया है। कृपया पुनः प्रयास करें या साइन आउट करके सही खाते से लॉगिन करें।'
+          : 'Your account profile document was not found in Firestore. For security, Customer Dashboard was not opened. Please retry or sign out and log in again.';
+      case 'invalid_role':
+        return isHi
+          ? 'आपके खाते की भूमिका (role) अमान्य या अधूरी है। कृपया Admin से संपर्क करें या साइन आउट करके पुनः प्रयास करें।'
+          : 'Your account has an invalid or unrecognized role. For security, Customer Dashboard was not opened. Please contact support or sign out.';
+      case 'lookup_failed':
+        return isHi
+          ? 'आपके खाते या दुकान/डिस्ट्रीब्यूटर विवरण को सत्यापित करने में समस्या आई। कृपया इंटरनेट जाँचें और पुनः प्रयास करें।'
+          : 'We could not verify your account or business profile from Firestore right now. Please check your connection and tap Retry.';
       case 'cross_role_retailer_only':
         return isHi
           ? 'रिटेलर खातों को डिस्ट्रीब्यूटर डैशबोर्ड की अनुमति नहीं है।'
@@ -202,6 +219,10 @@ export const AccessDeniedView: React.FC<AccessDeniedViewProps> = ({
   const isPendingBusiness =
     evaluation.deniedReason === 'pending_retailer' ||
     evaluation.deniedReason === 'pending_distributor';
+  const isAccountError =
+    evaluation.deniedReason === 'missing_profile' ||
+    evaluation.deniedReason === 'invalid_role' ||
+    evaluation.deniedReason === 'lookup_failed';
 
   return (
     <div className="min-h-[100dvh] bg-[#F4F6FB] flex items-center justify-center p-4">
@@ -213,44 +234,73 @@ export const AccessDeniedView: React.FC<AccessDeniedViewProps> = ({
           <p className="text-xs font-extrabold uppercase tracking-wider text-rose-600">
             {isPendingBusiness
               ? isHi
-                ? 'KYC स्वीकृति लंबित'
-                : 'KYC Approval Pending'
-              : isHi
-                ? '403 · पहुंच अस्वीकृत'
-                : '403 · Access Denied'}
+                ? 'खाता प्रतिबंधित'
+                : 'Account Restricted'
+              : isAccountError
+                ? isHi
+                  ? 'खाता सत्यापन त्रुटि'
+                  : 'Account Verification Error'
+                : isHi
+                  ? '403 · पहुंच अस्वीकृत'
+                  : '403 · Access Denied'}
           </p>
           <h1 className="font-display font-extrabold text-xl text-slate-900">
             {isPendingBusiness
               ? isHi
-                ? 'आपका आवेदन समीक्षा में है'
-                : 'Application Under Review'
-              : isHi
-                ? 'आप इस डैशबोर्ड को नहीं खोल सकते'
-                : 'Dashboard Access Restricted'}
+                ? 'खाता वर्तमान में निष्क्रिय है'
+                : 'Account Currently Inactive'
+              : isAccountError
+                ? evaluation.deniedReason === 'lookup_failed'
+                  ? isHi
+                    ? 'प्रोफ़ाइल लोड नहीं हो सकी'
+                    : 'Unable to Verify Role'
+                  : isHi
+                    ? 'अमान्य या अनुपलब्ध खाता प्रोफ़ाइल'
+                    : 'Invalid or Missing Account Profile'
+                : isHi
+                  ? 'आप इस डैशबोर्ड को नहीं खोल सकते'
+                  : 'Dashboard Access Restricted'}
           </h1>
           <p className="text-sm text-slate-600 leading-relaxed">{getMessage()}</p>
         </div>
         <div className="space-y-2.5">
-          {onSignOut && isPendingBusiness && (
+          {onRetry && (isPendingBusiness || isAccountError) && (
+            <button
+              type="button"
+              onClick={() => void onRetry()}
+              className="w-full py-3 rounded-2xl bg-[#1565C0] hover:bg-[#0D47A1] text-white font-bold text-sm cursor-pointer transition-colors"
+            >
+              {isPendingBusiness
+                ? isHi
+                  ? 'स्वीकृति स्थिति पुनः जाँचें'
+                  : 'Check Approval Status'
+                : isHi
+                  ? 'पुनः प्रयास करें'
+                  : 'Retry Verification'}
+            </button>
+          )}
+          {onSignOut && (isPendingBusiness || isAccountError) && (
             <button
               type="button"
               onClick={() => void onSignOut()}
-              className="w-full py-3 rounded-2xl bg-[#1565C0] hover:bg-[#0D47A1] text-white font-bold text-sm cursor-pointer transition-colors"
+              className={`w-full py-3 rounded-2xl font-bold text-sm cursor-pointer transition-colors ${
+                onRetry
+                  ? 'bg-slate-100 hover:bg-slate-200 text-slate-800'
+                  : 'bg-[#1565C0] hover:bg-[#0D47A1] text-white'
+              }`}
             >
               {isHi ? 'साइन आउट / दूसरे खाते से लॉगिन करें' : 'Sign Out / Switch Account'}
             </button>
           )}
-          <button
-            type="button"
-            onClick={onGoHome}
-            className={`w-full py-3 rounded-2xl font-bold text-sm cursor-pointer transition-colors ${
-              onSignOut && isPendingBusiness
-                ? 'bg-slate-100 hover:bg-slate-200 text-slate-800'
-                : 'bg-[#1565C0] hover:bg-[#0D47A1] text-white'
-            }`}
-          >
-            {isHi ? 'अपने डैशबोर्ड पर वापस जाएँ' : 'Go to My Authorized Dashboard'}
-          </button>
+          {!isAccountError && !isPendingBusiness && (
+            <button
+              type="button"
+              onClick={onGoHome}
+              className="w-full py-3 rounded-2xl bg-[#1565C0] hover:bg-[#0D47A1] text-white font-bold text-sm cursor-pointer transition-colors"
+            >
+              {isHi ? 'अपने डैशबोर्ड पर वापस जाएँ' : 'Go to My Authorized Dashboard'}
+            </button>
+          )}
           {hasMultipleModes && (
             <button
               type="button"

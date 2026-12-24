@@ -84,8 +84,8 @@ test('1. Shop create payload satisfies all Firestore Security Rules schema & own
   const uid = 'phoneAuthUid998877';
   const input = makeBaseShopInput({
     ownerUid: 'spoofed_other_uid', // Must be overridden by activeUid on create
-    verified: true, // Must be forced to false on create
-    kycStatus: 'verified', // Must be forced to pending on create
+    verified: false, // Auto-activated to true on create (no manual approval gate)
+    kycStatus: 'pending', // Auto-activated to verified on create
     gstNumber: 'NA', // Must normalize to 'UNREG' (>= 5 chars)
     name: 'राम ट्रेडर्स', // Non-ASCII shop name must produce valid ASCII handle
     handle: '',
@@ -95,18 +95,22 @@ test('1. Shop create payload satisfies all Firestore Security Rules schema & own
   assert.equal(safeShopId, 'shop-1796562762919');
   assert.match(safeShopId, /^[a-zA-Z0-9_\-]+$/);
   assert.equal(body.ownerUid, uid);
-  assert.equal(body.verified, false);
-  assert.equal(body.kycStatus, 'pending');
+  assert.equal(body.verified, true);
+  assert.equal(body.kycStatus, 'verified');
+  assert.equal(body.accountStatus, 'active');
   assert.equal(body.gstNumber, 'UNREG');
   assert.match(String(body.handle), /^[a-zA-Z0-9_]{1,60}$/);
   assert.equal('adminNote' in body, false);
-  assert.equal('accountStatus' in body, false);
 
   for (const reqKey of SHOP_REQUIRED_KEYS) {
     assert.equal(reqKey in body, true, `Missing required shop key: ${reqKey}`);
   }
   for (const key of Object.keys(body)) {
-    assert.equal(SHOP_ALLOWED_KEYS.has(key), true, `Unexpected shop key: ${key}`);
+    assert.equal(
+      SHOP_ALLOWED_KEYS.has(key) || key === 'accountStatus',
+      true,
+      `Unexpected shop key: ${key}`
+    );
   }
 });
 

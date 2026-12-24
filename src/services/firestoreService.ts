@@ -208,7 +208,11 @@ function writeCachedVerifiedShops(list: Shop[]) {
 }
 
 export function invalidateUserProfileCache(uid: string) {
+  const safeUid = cleanId(uid);
   profileCache.delete(uid);
+  profileCache.delete(safeUid);
+  profileMetaCache.delete(uid);
+  profileMetaCache.delete(safeUid);
 }
 
 export function invalidateShopMaterialsCache(shopId: string) {
@@ -314,11 +318,11 @@ export async function getUserProfile(
       profileMetaCache.set(uid, {
         exists: true,
         hasUid: Boolean(d.uid),
-        hasCreatedAt: Boolean(d.createdAt),
+        hasCreatedAt: isFirestoreTimestampLike(d.createdAt),
       });
       const record: UserDirectoryRecord = {
         uid: String(d.uid || uid),
-        role: (d.role as UserRole) || 'customer',
+        role: (typeof d.role === 'string' ? d.role.trim() : '') as UserRole,
         fullName: String(d.fullName || ''),
         mobile: String(d.mobile || ''),
         email: String(d.email || ''),
@@ -366,6 +370,180 @@ export async function getUserProfile(
   return req;
 }
 
+export function isFirestoreTimestampLike(val: unknown): boolean {
+  if (!val || typeof val !== 'object') return false;
+  const rec = val as { seconds?: unknown; toMillis?: unknown };
+  return typeof rec.seconds === 'number' || typeof rec.toMillis === 'function';
+}
+
+export function assertAuthorizedUserProfileUid(
+  requestedUid: string,
+  currentUser: { uid: string; isAnonymous?: boolean } | null | undefined,
+  isAdmin = false
+): string {
+  if (!currentUser || !currentUser.uid || currentUser.isAnonymous) {
+    const authErr = new Error(
+      'Authentication required before saving user profile.'
+    ) as Error & { code?: string };
+    authErr.code = 'unauthenticated';
+    throw authErr;
+  }
+  const safeUid = cleanId(requestedUid);
+  if (safeUid !== currentUser.uid && !isAdmin) {
+    const permErr = new Error(
+      'permission-denied: Only the authenticated account owner can update this user profile.'
+    ) as Error & { code?: string };
+    permErr.code = 'permission-denied';
+    throw permErr;
+  }
+  return safeUid;
+}
+
+export function resolveSafeUserWriteRole(
+  requestedRole: 'customer' | 'retailer' | 'distributor',
+  existingRole: unknown,
+  options: {
+    hasOwnedShopLink: boolean;
+    hasOwnedDistributorLink: boolean;
+    isCreate: boolean;
+  }
+): UserRole {
+  const validExisting =
+    existingRole === 'admin' ||
+    existingRole === 'retailer' ||
+    existingRole === 'distributor' ||
+    existingRole === 'customer'
+      ? existingRole
+      : null;
+
+  if (options.isCreate || !validExisting) {
+    if (requestedRole === 'retailer' && options.hasOwnedShopLink) return 'retailer';
+    if (requestedRole === 'distributor' && options.hasOwnedDistributorLink) return 'distributor';
+    return 'customer';
+  }
+
+  // Never downgrade an existing admin, retailer, or distributor profile or cross-switch business roles.
+  if (validExisting === 'admin') return 'admin';
+  if (validExisting === 'retailer' || validExisting === 'distributor') return validExisting;
+
+  if (requestedRole === 'retailer' && options.hasOwnedShopLink) return 'retailer';
+  if (requestedRole === 'distributor' && options.hasOwnedDistributorLink) return 'distributor';
+  return 'customer';
+}
+
+export function buildUserProfileUpdatePatch(
+  safeUid: string,
+  payload: Parameters<typeof saveUserProfile>[1],
+  existingData: Record<string, unknown>,
+  coords: { safeLat: number; safeLng: number; hasValidCoords: boolean }
+): Record<string, unknown> {
+  const existingUid = typeof existingData.uid === 'string' ? existingData.uid.trim() : '';
+  if (existingUid && existingUid !== safeUid) {
+    const permErr = new Error(
+      'permission-denied: Firestore profile UID does not match the authenticated account UID.'
+    ) as Error & { code?: string };
+    permErr.code = 'permission-denied';
+    throw permErr;
+  }
+
+  const resolvedShopId = payload.shopId
+    ? cleanId(payload.shopId)
+    : typeof existingData.shopId === 'string' && existingData.shopId.trim()
+      ? cleanId(existingData.shopId)
+      : undefined;
+  const resolvedDistributorId = payload.distributorId
+    ? cleanId(payload.distributorId)
+    : typeof existingData.distributorId === 'string' && existingData.distributorId.trim()
+      ? cleanId(existingData.distributorId)
+      : undefined;
+
+  const safeRole = resolveSafeUserWriteRole(payload.role, existingData.role, {
+    hasOwnedShopLink: Boolean(resolvedShopId),
+    hasOwnedDistributorLink: Boolean(resolvedDistributorId),
+    isCreate: false,
+  });
+
+  const patch: Record<string, unknown> = {
+    role: safeRole,
+    fullName:
+      cleanString(payload.fullName || existingData.fullName || 'OPM MART User', 100) ||
+      'OPM MART User',
+    mobile: cleanString(payload.mobile ?? existingData.mobile ?? '', 24),
+    email: cleanString(payload.email ?? existingData.email ?? '', 120),
+    address: cleanString(payload.address ?? existingData.address ?? '', 250),
+    state: cleanString(payload.state ?? existingData.state ?? '', 80),
+    district: cleanString(payload.district ?? existingData.district ?? '', 80),
+    city: cleanString(payload.city ?? existingData.city ?? '', 80),
+    pincode: cleanString(payload.pincode ?? existingData.pincode ?? '', 12),
+    lat: coords.safeLat,
+    lng: coords.safeLng,
+    locationConfirmed: Boolean(payload.locationConfirmed && coords.hasValidCoords),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (!existingUid) {
+    patch.uid = safeUid;
+  }
+  if (!isFirestoreTimestampLike(existingData.createdAt)) {
+    patch.createdAt = serverTimestamp();
+  }
+
+  // Only update optional fields when explicitly provided so partial updates never wipe existing data.
+  if (payload.gender !== undefined) {
+    patch.gender = cleanString(payload.gender || 'Male', 20);
+  }
+  if (payload.dob !== undefined) {
+    patch.dob = cleanString(payload.dob, 20);
+  }
+  if (payload.tehsil !== undefined) {
+    patch.tehsil = cleanString(payload.tehsil, 80);
+  }
+  if (payload.block !== undefined) {
+    patch.block = cleanString(payload.block, 80);
+  }
+  if (payload.fatherName !== undefined) {
+    patch.fatherName = cleanString(payload.fatherName, 100);
+  }
+  if (payload.bankAccount !== undefined) {
+    patch.bankAccount = cleanString(payload.bankAccount, 32);
+  }
+  if (payload.ifscCode !== undefined) {
+    patch.ifscCode = cleanString(payload.ifscCode, 20);
+  }
+  if (payload.upiId !== undefined) {
+    patch.upiId = cleanString(payload.upiId, 80);
+  }
+  if (payload.panNumber !== undefined) {
+    patch.panNumber = cleanString(payload.panNumber, 20).toUpperCase();
+  }
+  if (payload.villageLocality) {
+    patch.villageLocality = cleanString(payload.villageLocality, 80);
+  }
+  if (payload.town) {
+    patch.town = cleanString(payload.town, 80);
+  }
+  if (payload.country) {
+    patch.country = cleanString(payload.country, 60);
+  }
+  if (payload.locationSource && VALID_LOCATION_SOURCES.has(payload.locationSource)) {
+    patch.locationSource = payload.locationSource;
+  }
+  if (payload.shopId) {
+    patch.shopId = cleanId(payload.shopId);
+  }
+  if (payload.distributorId) {
+    patch.distributorId = cleanId(payload.distributorId);
+  }
+  if (payload.photoUrl !== undefined) {
+    patch.photoUrl = cleanString(payload.photoUrl, 65000);
+  }
+  if (isSupportedLanguage(payload.preferredLanguage)) {
+    patch.preferredLanguage = payload.preferredLanguage;
+  }
+
+  return patch;
+}
+
 export async function saveUserProfile(
   uid: string,
   payload: {
@@ -403,9 +581,9 @@ export async function saveUserProfile(
   const safeUid = cleanId(uid);
   const path = `users/${safeUid}`;
   try {
-    if (!auth.currentUser) {
-      throw new Error('Authentication required before saving user profile.');
-    }
+    const isAdmin = isCurrentUserBootstrappedAdmin();
+    assertAuthorizedUserProfileUid(safeUid, auth.currentUser, isAdmin);
+
     const rawLat = Number(payload.lat);
     const rawLng = Number(payload.lng);
     const hasValidCoords =
@@ -422,86 +600,77 @@ export async function saveUserProfile(
     const safeLat = hasValidCoords ? rawLat : 0;
     const safeLng = hasValidCoords ? rawLng : 0;
 
-    const baseDoc: Record<string, unknown> = {
-      uid: safeUid,
-      role: payload.role,
-      fullName: cleanString(payload.fullName, 100) || 'OPM MART User',
-      mobile: cleanString(payload.mobile, 24),
-      email: cleanString(payload.email, 120),
-      gender: cleanString(payload.gender || 'Male', 20),
-      dob: cleanString(payload.dob || '', 20),
-      address: cleanString(payload.address || '', 250),
-      state: cleanString(payload.state || '', 80),
-      district: cleanString(payload.district || '', 80),
-      tehsil: cleanString(payload.tehsil || '', 80),
-      block: cleanString(payload.block || '', 80),
-      city: cleanString(payload.city || '', 80),
-      pincode: cleanString(payload.pincode || '', 12),
-      fatherName: cleanString(payload.fatherName || '', 100),
-      bankAccount: cleanString(payload.bankAccount || '', 32),
-      ifscCode: cleanString(payload.ifscCode || '', 20),
-      upiId: cleanString(payload.upiId || '', 80),
-      panNumber: cleanString(payload.panNumber || '', 20).toUpperCase(),
-      lat: safeLat,
-      lng: safeLng,
-      locationConfirmed: Boolean(payload.locationConfirmed && hasValidCoords),
-      updatedAt: serverTimestamp(),
+    const cleanShopId = payload.shopId ? cleanId(payload.shopId) : undefined;
+    const cleanDistributorId = payload.distributorId ? cleanId(payload.distributorId) : undefined;
+
+    const buildCreateDoc = (): Record<string, unknown> => {
+      const createDoc: Record<string, unknown> = {
+        uid: safeUid,
+        role: resolveSafeUserWriteRole(payload.role, null, {
+          hasOwnedShopLink: Boolean(cleanShopId),
+          hasOwnedDistributorLink: Boolean(cleanDistributorId),
+          isCreate: true,
+        }),
+        fullName: cleanString(payload.fullName, 100) || 'OPM MART User',
+        mobile: cleanString(payload.mobile, 24),
+        email: cleanString(payload.email, 120),
+        gender: cleanString(payload.gender || 'Male', 20),
+        dob: cleanString(payload.dob || '', 20),
+        address: cleanString(payload.address || '', 250),
+        state: cleanString(payload.state || '', 80),
+        district: cleanString(payload.district || '', 80),
+        tehsil: cleanString(payload.tehsil || '', 80),
+        block: cleanString(payload.block || '', 80),
+        city: cleanString(payload.city || '', 80),
+        pincode: cleanString(payload.pincode || '', 12),
+        fatherName: cleanString(payload.fatherName || '', 100),
+        bankAccount: cleanString(payload.bankAccount || '', 32),
+        ifscCode: cleanString(payload.ifscCode || '', 20),
+        upiId: cleanString(payload.upiId || '', 80),
+        panNumber: cleanString(payload.panNumber || '', 20).toUpperCase(),
+        lat: safeLat,
+        lng: safeLng,
+        locationConfirmed: Boolean(payload.locationConfirmed && hasValidCoords),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      if (payload.villageLocality) {
+        createDoc.villageLocality = cleanString(payload.villageLocality, 80);
+      }
+      if (payload.town) {
+        createDoc.town = cleanString(payload.town, 80);
+      }
+      if (payload.country) {
+        createDoc.country = cleanString(payload.country, 60);
+      }
+      if (payload.locationSource && VALID_LOCATION_SOURCES.has(payload.locationSource)) {
+        createDoc.locationSource = payload.locationSource;
+      }
+      if (cleanShopId) {
+        createDoc.shopId = cleanShopId;
+      }
+      if (cleanDistributorId) {
+        createDoc.distributorId = cleanDistributorId;
+      }
+      if (payload.photoUrl !== undefined) {
+        createDoc.photoUrl = cleanString(payload.photoUrl, 65000);
+      }
+      if (isSupportedLanguage(payload.preferredLanguage)) {
+        createDoc.preferredLanguage = payload.preferredLanguage;
+      }
+      return createDoc;
     };
-
-    if (payload.villageLocality) {
-      baseDoc.villageLocality = cleanString(payload.villageLocality, 80);
-    }
-    if (payload.town) {
-      baseDoc.town = cleanString(payload.town, 80);
-    }
-    if (payload.country) {
-      baseDoc.country = cleanString(payload.country, 60);
-    }
-    if (payload.locationSource && VALID_LOCATION_SOURCES.has(payload.locationSource)) {
-      baseDoc.locationSource = payload.locationSource;
-    }
-
-    if (payload.shopId) {
-      baseDoc.shopId = cleanId(payload.shopId);
-    }
-
-    if (payload.distributorId) {
-      baseDoc.distributorId = cleanId(payload.distributorId);
-    }
-
-    if (payload.photoUrl !== undefined) {
-      baseDoc.photoUrl = cleanString(payload.photoUrl, 65000);
-    }
-
-    if (isSupportedLanguage(payload.preferredLanguage)) {
-      baseDoc.preferredLanguage = payload.preferredLanguage;
-    }
 
     const ref = doc(db, 'users', safeUid);
     let wasCreateOperation = false;
     let beforeUpdatedAtMicros = 0;
     await executeFirestoreWithRetry(
       async () => {
-        let meta = profileMetaCache.get(safeUid);
-        if (!meta) {
-          const existing = await getDoc(ref);
-          const existingData = existing.exists() ? existing.data() || {} : {};
-          beforeUpdatedAtMicros = getFirestoreTimestampMicros(existingData.updatedAt);
-          meta = {
-            exists: existing.exists(),
-            hasUid: Boolean(existingData.uid),
-            hasCreatedAt: Boolean(existingData.createdAt),
-          };
-          profileMetaCache.set(safeUid, meta);
-        }
-
-        if (!meta.exists) {
+        const existing = await getDoc(ref);
+        if (!existing.exists()) {
           wasCreateOperation = true;
           try {
-            await setDoc(ref, {
-              ...baseDoc,
-              createdAt: serverTimestamp(),
-            });
+            await setDoc(ref, buildCreateDoc());
             profileMetaCache.set(safeUid, { exists: true, hasUid: true, hasCreatedAt: true });
           } catch (createErr) {
             const recheck = await getDocFromServer(ref).catch(() => null);
@@ -509,9 +678,11 @@ export async function saveUserProfile(
               wasCreateOperation = false;
               const existingData = recheck.data() || {};
               beforeUpdatedAtMicros = getFirestoreTimestampMicros(existingData.updatedAt);
-              const updatePatch: Record<string, unknown> = { ...baseDoc };
-              if (existingData.uid) delete updatePatch.uid;
-              if (!existingData.createdAt) updatePatch.createdAt = serverTimestamp();
+              const updatePatch = buildUserProfileUpdatePatch(safeUid, payload, existingData, {
+                safeLat,
+                safeLng,
+                hasValidCoords,
+              });
               await updateDoc(ref, updatePatch);
               profileMetaCache.set(safeUid, { exists: true, hasUid: true, hasCreatedAt: true });
             } else {
@@ -520,24 +691,32 @@ export async function saveUserProfile(
           }
         } else {
           wasCreateOperation = false;
-          const updatePatch: Record<string, unknown> = { ...baseDoc };
-          if (meta.hasUid) {
-            delete updatePatch.uid;
-          } else {
-            updatePatch.uid = safeUid;
+          const existingData = existing.data() || {};
+          if (
+            !isAdmin &&
+            (existingData.accountStatus === 'blocked' ||
+              existingData.accountStatus === 'deactivated')
+          ) {
+            const blockedErr = new Error(
+              'permission-denied: Your account is currently deactivated or blocked by admin.'
+            ) as Error & { code?: string };
+            blockedErr.code = 'permission-denied';
+            throw blockedErr;
           }
-          if (!meta.hasCreatedAt) {
-            updatePatch.createdAt = serverTimestamp();
-          }
+          beforeUpdatedAtMicros = getFirestoreTimestampMicros(existingData.updatedAt);
+          const updatePatch = buildUserProfileUpdatePatch(safeUid, payload, existingData, {
+            safeLat,
+            safeLng,
+            hasValidCoords,
+          });
           try {
             await updateDoc(ref, updatePatch);
             profileMetaCache.set(safeUid, { exists: true, hasUid: true, hasCreatedAt: true });
           } catch (updateErr) {
-            // Fallback if doc was removed externally since cached
-            const recheck = await getDoc(ref);
-            if (!recheck.exists()) {
+            const recheck = await getDoc(ref).catch(() => null);
+            if (recheck && !recheck.exists()) {
               wasCreateOperation = true;
-              await setDoc(ref, { ...baseDoc, createdAt: serverTimestamp() });
+              await setDoc(ref, buildCreateDoc());
               profileMetaCache.set(safeUid, { exists: true, hasUid: true, hasCreatedAt: true });
             } else {
               throw updateErr;
@@ -573,15 +752,14 @@ export async function updateUserPreferredLanguage(
 ): Promise<boolean> {
   const safeUid = cleanId(uid);
   try {
-    if (!auth.currentUser) {
-      return false;
-    }
+    const isAdmin = isCurrentUserBootstrappedAdmin() || Boolean(options?.isAdmin);
+    assertAuthorizedUserProfileUid(safeUid, auth.currentUser, isAdmin);
     const userRef = doc(db, 'users', safeUid);
     return await executeFirestoreWithRetry(
       async () => {
         const existing = await getDoc(userRef);
         if (!existing.exists()) {
-          if (options?.isAdmin) {
+          if (options?.isAdmin && isCurrentUserBootstrappedAdmin()) {
             const currentUser = auth.currentUser!;
             await setDoc(userRef, {
               uid: safeUid,
@@ -612,9 +790,23 @@ export async function updateUserPreferredLanguage(
         if (!existingData.uid) {
           patch.uid = safeUid;
         }
-        if (!existingData.createdAt) {
+        if (!isFirestoreTimestampLike(existingData.createdAt)) {
           patch.createdAt = serverTimestamp();
         }
+        if (!existingData.role) patch.role = 'customer';
+        if (!existingData.fullName) {
+          patch.fullName =
+            cleanString(auth.currentUser?.displayName || 'OPM MART User', 100) || 'OPM MART User';
+        }
+        if (typeof existingData.mobile !== 'string') {
+          patch.mobile = cleanString(auth.currentUser?.phoneNumber || '', 24);
+        }
+        if (typeof existingData.email !== 'string') {
+          patch.email = cleanString(auth.currentUser?.email || '', 120);
+        }
+        if (typeof existingData.lat !== 'number') patch.lat = 0;
+        if (typeof existingData.lng !== 'number') patch.lng = 0;
+        if (typeof existingData.locationConfirmed !== 'boolean') patch.locationConfirmed = false;
         await updateDoc(userRef, patch);
         profileMetaCache.set(safeUid, { exists: true, hasUid: true, hasCreatedAt: true });
         invalidateUserProfileCache(safeUid);
@@ -636,9 +828,7 @@ export async function updateCustomerProfilePhoto(uid: string, photoUrl: string) 
   const safeUid = cleanId(uid);
   const path = `users/${safeUid}`;
   try {
-    if (!auth.currentUser) {
-      throw new Error('Authentication required before updating profile photo.');
-    }
+    assertAuthorizedUserProfileUid(safeUid, auth.currentUser, isCurrentUserBootstrappedAdmin());
     const userRef = doc(db, 'users', safeUid);
     const cleanUrl = cleanString(photoUrl, 65000);
 
@@ -669,9 +859,23 @@ export async function updateCustomerProfilePhoto(uid: string, photoUrl: string) 
           if (!existingData.uid) {
             patch.uid = safeUid;
           }
-          if (!existingData.createdAt) {
+          if (!isFirestoreTimestampLike(existingData.createdAt)) {
             patch.createdAt = serverTimestamp();
           }
+          if (!existingData.role) patch.role = 'customer';
+          if (!existingData.fullName) {
+            patch.fullName =
+              cleanString(auth.currentUser?.displayName || 'Customer', 100) || 'Customer';
+          }
+          if (typeof existingData.mobile !== 'string') {
+            patch.mobile = cleanString(auth.currentUser?.phoneNumber || '', 24);
+          }
+          if (typeof existingData.email !== 'string') {
+            patch.email = cleanString(auth.currentUser?.email || '', 120);
+          }
+          if (typeof existingData.lat !== 'number') patch.lat = 0;
+          if (typeof existingData.lng !== 'number') patch.lng = 0;
+          if (typeof existingData.locationConfirmed !== 'boolean') patch.locationConfirmed = false;
           await updateDoc(userRef, patch);
         }
       },
@@ -776,8 +980,9 @@ export function buildShopWritePayload(
     ownerName,
     shopType: cleanString(shop.shopType || 'Building Material', 100),
     bio: cleanString(shop.bio || '', 300),
-    verified: isNew ? false : Boolean(shop.verified),
-    kycStatus: isNew ? 'pending' : shop.kycStatus,
+    verified: isNew ? true : Boolean(shop.verified),
+    kycStatus: isNew ? 'verified' : shop.kycStatus,
+    ...(isNew ? { accountStatus: 'active' } : {}),
     rating: safeNum(shop.rating, 0, 0, 5),
     reviewCount: safeNum(shop.reviewCount, 0, 0),
     lat: shopLat,
@@ -881,7 +1086,7 @@ export async function saveShop(
               const { body: updateBody } = buildShopWritePayload(shop, activeUid, false);
               const existingData = existingOnRetry.data() || {};
               beforeShopUpdatedAtMicros = getFirestoreTimestampMicros(existingData.updatedAt);
-              if (!existingData.createdAt) {
+              if (!isFirestoreTimestampLike(existingData.createdAt)) {
                 updateBody.createdAt = serverTimestamp();
               } else {
                 updateBody.createdAt = existingData.createdAt;
@@ -905,8 +1110,19 @@ export async function saveShop(
           const updateBody: Record<string, unknown> = { ...body };
           if (existingSnap.exists()) {
             const existingData = existingSnap.data() || {};
+            if (
+              existingData.ownerUid &&
+              existingData.ownerUid !== activeUid &&
+              !isCurrentUserBootstrappedAdmin()
+            ) {
+              const permErr = new Error(
+                'permission-denied: Only the shop owner can update this shop profile.'
+              ) as Error & { code?: string };
+              permErr.code = 'permission-denied';
+              throw permErr;
+            }
             beforeShopUpdatedAtMicros = getFirestoreTimestampMicros(existingData.updatedAt);
-            if (!existingData.createdAt) {
+            if (!isFirestoreTimestampLike(existingData.createdAt)) {
               updateBody.createdAt = serverTimestamp();
             } else {
               updateBody.createdAt = existingData.createdAt;
@@ -1675,6 +1891,9 @@ export function validateMaterialPayloadAgainstRules(
       issues.push(`shopId mismatch (${String(payload.shopId)} != ${parentShopId})`);
     }
   }
+  if ('ownerUid' in payload && !/^[a-zA-Z0-9_\-]{1,128}$/.test(String(payload.ownerUid || ''))) {
+    issues.push('invalid ownerUid');
+  }
   for (const k of keys) {
     if (!allowedSet.has(k)) issues.push(`disallowed key: ${k}`);
   }
@@ -1693,6 +1912,39 @@ export function validateMaterialPayloadAgainstRules(
     if (bytes < minBytes || bytes > maxBytes) {
       issues.push(`${key} byte length ${bytes} out of [${minBytes}, ${maxBytes}]`);
     }
+  };
+
+  const checkBool = (key: string, required = false) => {
+    if (!(key in payload)) {
+      if (required) issues.push(`missing boolean: ${key}`);
+      return;
+    }
+    if (typeof payload[key] !== 'boolean') {
+      issues.push(`${key} must be boolean`);
+    }
+  };
+
+  const checkStrList = (key: string, maxItems: number, maxItemBytes: number) => {
+    if (!(key in payload)) return;
+    const arr = payload[key];
+    if (!Array.isArray(arr)) {
+      issues.push(`${key} must be a list`);
+      return;
+    }
+    if (arr.length > maxItems) {
+      issues.push(`${key} length ${arr.length} exceeds ${maxItems}`);
+      return;
+    }
+    arr.forEach((item, idx) => {
+      if (typeof item !== 'string') {
+        issues.push(`${key}[${idx}] is not a string`);
+        return;
+      }
+      const bytes = getUtf8ByteLength(item);
+      if (bytes > maxItemBytes) {
+        issues.push(`${key}[${idx}] byte length ${bytes} exceeds ${maxItemBytes}`);
+      }
+    });
   };
 
   checkStr('type', 1, 120, true);
@@ -1720,6 +1972,170 @@ export function validateMaterialPayloadAgainstRules(
   checkStr('hsnCode', 0, 16);
   checkStr('photoUrl', 0, 65000);
 
+  checkStrList('features', 12, 280);
+  checkStrList('fieldsRequiringConfirmation', 16, 120);
+  checkStrList('searchKeywords', 20, 80);
+  checkStrList('photoUrls', 12, 65000);
+
+  if ('specifications' in payload) {
+    const specs = payload.specifications;
+    if (!Array.isArray(specs)) {
+      issues.push('specifications must be a list');
+    } else if (specs.length > 24) {
+      issues.push(`specifications length ${specs.length} exceeds 24`);
+    } else {
+      const allowedSpecKeys = new Set(['label', 'value', 'confirmed']);
+      specs.forEach((entry, idx) => {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+          issues.push(`specifications[${idx}] must be a map`);
+          return;
+        }
+        const rec = entry as Record<string, unknown>;
+        for (const k of Object.keys(rec)) {
+          if (!allowedSpecKeys.has(k)) issues.push(`specifications[${idx}] disallowed key: ${k}`);
+        }
+        if (typeof rec.label !== 'string') {
+          issues.push(`specifications[${idx}].label must be a string`);
+        } else if (getUtf8ByteLength(rec.label) > 100) {
+          issues.push(`specifications[${idx}].label exceeds 100 bytes`);
+        }
+        if (typeof rec.value !== 'string') {
+          issues.push(`specifications[${idx}].value must be a string`);
+        } else if (getUtf8ByteLength(rec.value) > 280) {
+          issues.push(`specifications[${idx}].value exceeds 280 bytes`);
+        }
+      });
+    }
+  }
+
+  if ('catalogPhotos' in payload) {
+    const photos = payload.catalogPhotos;
+    if (!Array.isArray(photos)) {
+      issues.push('catalogPhotos must be a list');
+    } else if (photos.length > 12) {
+      issues.push(`catalogPhotos length ${photos.length} exceeds 12`);
+    } else {
+      const allowedCpKeys = new Set([
+        'id',
+        'angleKey',
+        'label',
+        'url',
+        'thumbUrl',
+        'approved',
+        'sourceType',
+      ]);
+      const requiredCpKeys = ['id', 'angleKey', 'label', 'url', 'approved'];
+      photos.forEach((entry, idx) => {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+          issues.push(`catalogPhotos[${idx}] must be a map`);
+          return;
+        }
+        const rec = entry as Record<string, unknown>;
+        for (const k of Object.keys(rec)) {
+          if (!allowedCpKeys.has(k)) issues.push(`catalogPhotos[${idx}] disallowed key: ${k}`);
+        }
+        for (const rk of requiredCpKeys) {
+          if (!(rk in rec)) issues.push(`catalogPhotos[${idx}] missing required key: ${rk}`);
+        }
+        if (typeof rec.id !== 'string' || getUtf8ByteLength(rec.id) > 80) {
+          issues.push(`catalogPhotos[${idx}].id invalid`);
+        }
+        if (typeof rec.angleKey !== 'string' || getUtf8ByteLength(rec.angleKey) > 40) {
+          issues.push(`catalogPhotos[${idx}].angleKey invalid`);
+        }
+        if (typeof rec.label !== 'string' || getUtf8ByteLength(rec.label) > 160) {
+          issues.push(`catalogPhotos[${idx}].label invalid`);
+        }
+        if (typeof rec.url !== 'string' || getUtf8ByteLength(rec.url) > 65000) {
+          issues.push(`catalogPhotos[${idx}].url invalid`);
+        }
+        if (
+          'thumbUrl' in rec &&
+          (typeof rec.thumbUrl !== 'string' || getUtf8ByteLength(rec.thumbUrl) > 65000)
+        ) {
+          issues.push(`catalogPhotos[${idx}].thumbUrl invalid`);
+        }
+        if (typeof rec.approved !== 'boolean') {
+          issues.push(`catalogPhotos[${idx}].approved must be boolean`);
+        }
+        if (
+          'sourceType' in rec &&
+          (typeof rec.sourceType !== 'string' || getUtf8ByteLength(rec.sourceType) > 24)
+        ) {
+          issues.push(`catalogPhotos[${idx}].sourceType invalid`);
+        }
+      });
+    }
+  }
+
+  if ('variants' in payload) {
+    const vars = payload.variants;
+    if (!Array.isArray(vars)) {
+      issues.push('variants must be a list');
+    } else if (vars.length > 24) {
+      issues.push(`variants length ${vars.length} exceeds 24`);
+    } else {
+      const allowedVarKeys = new Set([
+        'id',
+        'sku',
+        'label',
+        'color',
+        'size',
+        'ram',
+        'storage',
+        'material',
+        'weight',
+        'purchaseRate',
+        'saleRate',
+        'basePrice',
+        'gstAmount',
+        'finalPrice',
+        'stock',
+        'photoUrl',
+        'photoUrls',
+      ]);
+      const requiredVarKeys = ['id', 'label', 'saleRate', 'stock'];
+      vars.forEach((entry, idx) => {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+          issues.push(`variants[${idx}] must be a map`);
+          return;
+        }
+        const rec = entry as Record<string, unknown>;
+        for (const k of Object.keys(rec)) {
+          if (!allowedVarKeys.has(k)) issues.push(`variants[${idx}] disallowed key: ${k}`);
+        }
+        for (const rk of requiredVarKeys) {
+          if (!(rk in rec)) issues.push(`variants[${idx}] missing required key: ${rk}`);
+        }
+        if (typeof rec.id !== 'string' || getUtf8ByteLength(rec.id) > 80) {
+          issues.push(`variants[${idx}].id invalid`);
+        }
+        if (
+          typeof rec.label !== 'string' ||
+          getUtf8ByteLength(rec.label) < 1 ||
+          getUtf8ByteLength(rec.label) > 240
+        ) {
+          issues.push(`variants[${idx}].label invalid`);
+        }
+        if (typeof rec.saleRate !== 'number' || !Number.isFinite(rec.saleRate) || rec.saleRate < 0) {
+          issues.push(`variants[${idx}].saleRate invalid`);
+        }
+        if (typeof rec.stock !== 'number' || !Number.isFinite(rec.stock) || rec.stock < 0) {
+          issues.push(`variants[${idx}].stock invalid`);
+        }
+        if (
+          'photoUrl' in rec &&
+          (typeof rec.photoUrl !== 'string' || getUtf8ByteLength(rec.photoUrl) > 65000)
+        ) {
+          issues.push(`variants[${idx}].photoUrl invalid`);
+        }
+        if ('photoUrls' in rec && (!Array.isArray(rec.photoUrls) || rec.photoUrls.length > 6)) {
+          issues.push(`variants[${idx}].photoUrls invalid`);
+        }
+      });
+    }
+  }
+
   const checkNum = (key: string, minVal: number, maxVal?: number, required = false) => {
     if (!(key in payload)) {
       if (required) issues.push(`missing number: ${key}`);
@@ -1740,7 +2156,13 @@ export function validateMaterialPayloadAgainstRules(
   checkNum('gstAmount', 0);
   checkNum('finalPrice', 0);
 
-  if (typeof payload.listed !== 'boolean') issues.push('listed must be boolean');
+  checkBool('listed', true);
+  checkBool('deliveryAvailable');
+  checkBool('aiAssisted');
+  checkBool('aiPhotoshootUsed');
+  checkBool('confirmedByRetailer');
+  checkBool('gstInclusive');
+
   if ('photoshootStatus' in payload && !['none', 'studio-enhanced', 'ai-generated'].includes(String(payload.photoshootStatus))) {
     issues.push(`invalid photoshootStatus: ${String(payload.photoshootStatus)}`);
   }
@@ -1757,18 +2179,21 @@ export function validateMaterialPayloadAgainstRules(
 async function verifyAuthorizedShopOwnerForMaterialWrite(
   safeShopId: string,
   currentUid: string
-): Promise<{ shopOwnerUid: string; isAdmin: boolean }> {
+): Promise<{ shopOwnerUid: string; isAdmin: boolean; shopSource: 'server' | 'cache' }> {
   const shopRef = doc(db, 'shops', safeShopId);
+  let shopSource: 'server' | 'cache' = 'server';
   let shopSnap;
   try {
     shopSnap = await executeFirestoreWithRetry(
       async () => {
         try {
+          shopSource = 'server';
           return await getDocFromServer(shopRef);
         } catch (serverErr) {
           if (isFirestorePermissionDeniedError(serverErr)) {
             throw serverErr;
           }
+          shopSource = 'cache';
           return await getDoc(shopRef);
         }
       },
@@ -1802,7 +2227,7 @@ async function verifyAuthorizedShopOwnerForMaterialWrite(
       `permission-denied: Only the owner of shop "${safeShopId}" (ownerUid=${shopOwnerUid || 'missing'}) can add or edit materials in this shop (signed in as ${currentUid}).`
     );
   }
-  return { shopOwnerUid, isAdmin };
+  return { shopOwnerUid, isAdmin, shopSource };
 }
 
 function isFirestorePermissionDeniedError(err: unknown): boolean {
@@ -1833,7 +2258,7 @@ export async function addShopMaterial(material: MaterialItem) {
     );
   }
 
-  const { shopOwnerUid, isAdmin } = await verifyAuthorizedShopOwnerForMaterialWrite(
+  const { shopOwnerUid, isAdmin, shopSource } = await verifyAuthorizedShopOwnerForMaterialWrite(
     safeShopId,
     currentUser.uid
   );
@@ -1841,6 +2266,9 @@ export async function addShopMaterial(material: MaterialItem) {
     ? cleanId(shopOwnerUid || material.ownerUid || currentUser.uid)
     : currentUser.uid;
 
+  let lastWriteOp: OperationType = OperationType.CREATE;
+  let existingDocExists: boolean | null = null;
+  let tokenRefreshAttempted = false;
   let debugPayloadSummary: Record<string, unknown> | undefined;
   try {
     const matRef = doc(db, 'shops', safeShopId, 'materials', safeMatId);
@@ -1855,7 +2283,10 @@ export async function addShopMaterial(material: MaterialItem) {
     }
     debugPayloadSummary = {
       shopOwnerUid,
+      shopSourceInitial: shopSource,
       resolvedOwnerUid,
+      currentUid: currentUser.uid,
+      emailVerified: currentUser.emailVerified,
       isAdmin,
       keys: Object.keys(payload),
       nameBytes: getUtf8ByteLength(String(payload.name || '')),
@@ -1869,16 +2300,37 @@ export async function addShopMaterial(material: MaterialItem) {
     let hasAttemptedWrite = false;
     const switchToIdempotentUpdateIfExists = async (): Promise<boolean> => {
       const existingSnap = await getDocFromServer(matRef).catch(() => null);
+      existingDocExists = existingSnap ? existingSnap.exists() : null;
       if (!existingSnap?.exists()) return false;
       const existingData = existingSnap.data() || {};
-      const existingOwnerUid = String(existingData.ownerUid || '').trim() || resolvedOwnerUid;
+      const existingId = String(existingData.id || '').trim();
+      const existingShopId = String(existingData.shopId || '').trim();
+      if (existingId && existingId !== safeMatId) {
+        throw new Error(
+          `Existing material document id mismatch (${existingId} != ${safeMatId}).`
+        );
+      }
+      if (existingShopId && existingShopId !== safeShopId) {
+        throw new Error(
+          `Existing material document shopId mismatch (${existingShopId} != ${safeShopId}).`
+        );
+      }
+      const trimmedExistingOwnerUid = String(existingData.ownerUid || '').trim();
+      const existingOwnerUid = trimmedExistingOwnerUid || resolvedOwnerUid;
       const { payload: updatePayload } = buildMaterialWritePayload(
         { ...material, id: safeMatId, shopId: safeShopId, ownerUid: existingOwnerUid },
         'update',
         existingOwnerUid
       );
-      if (!existingData.ownerUid) updatePayload.ownerUid = existingOwnerUid;
-      updatePayload.createdAt = existingData.createdAt || serverTimestamp();
+      if (!trimmedExistingOwnerUid) updatePayload.ownerUid = existingOwnerUid;
+      updatePayload.createdAt = isFirestoreTimestampLike(existingData.createdAt)
+        ? existingData.createdAt
+        : serverTimestamp();
+      const updateIssues = validateMaterialPayloadAgainstRules(updatePayload, safeShopId, 'update');
+      if (updateIssues.length > 0) {
+        throw new Error(`Invalid material update payload (${updateIssues.join('; ')})`);
+      }
+      lastWriteOp = OperationType.UPDATE;
       await updateDoc(matRef, updatePayload);
       return true;
     };
@@ -1892,6 +2344,7 @@ export async function addShopMaterial(material: MaterialItem) {
         }
         hasAttemptedWrite = true;
         try {
+          lastWriteOp = OperationType.CREATE;
           await setDoc(matRef, payload);
         } catch (writeErr) {
           if (isFirestorePermissionDeniedError(writeErr)) {
@@ -1901,11 +2354,13 @@ export async function addShopMaterial(material: MaterialItem) {
               return;
             }
             // Force-refresh Firebase ID token once in case stale emailVerified / custom claims caused rejection
+            tokenRefreshAttempted = true;
             try {
               await currentUser.getIdToken(true);
             } catch {
               // Ignore token refresh failure; retry/rethrow original error below
             }
+            lastWriteOp = OperationType.CREATE;
             await setDoc(matRef, payload);
           } else {
             throw writeErr;
@@ -1941,12 +2396,30 @@ export async function addShopMaterial(material: MaterialItem) {
     ]);
   } catch (err) {
     if (isFirestorePermissionDeniedError(err) && debugPayloadSummary) {
+      let serverShopExists: boolean | null = null;
+      let serverShopOwnerUid: string | null = null;
+      try {
+        const freshShopSnap = await getDocFromServer(doc(db, 'shops', safeShopId));
+        serverShopExists = freshShopSnap.exists();
+        serverShopOwnerUid = freshShopSnap.exists()
+          ? String(freshShopSnap.data()?.ownerUid || '').trim() || null
+          : null;
+      } catch {
+        serverShopExists = null;
+      }
       console.warn('[OPM Material Create Permission Diagnostic]', {
         path,
+        lastWriteOp,
+        existingDocExists,
+        tokenRefreshAttempted,
+        serverShopExists,
+        serverShopOwnerUid,
+        ownerUidMatchesServerShop:
+          serverShopOwnerUid !== null ? serverShopOwnerUid === currentUser.uid : null,
         ...debugPayloadSummary,
       });
     }
-    handleFirestoreError(err, OperationType.CREATE, path);
+    handleFirestoreError(err, lastWriteOp, path);
   }
 }
 
@@ -2011,11 +2484,9 @@ export async function updateShopMaterial(material: MaterialItem) {
     if (!existingOwnerUid) {
       payload.ownerUid = effectiveOwnerUid;
     }
-    if (!existingData.createdAt) {
-      payload.createdAt = serverTimestamp();
-    } else {
-      payload.createdAt = existingData.createdAt;
-    }
+    payload.createdAt = isFirestoreTimestampLike(existingData.createdAt)
+      ? existingData.createdAt
+      : serverTimestamp();
     const updateRuleIssues = validateMaterialPayloadAgainstRules(payload, safeShopId, 'update');
     if (updateRuleIssues.length > 0) {
       throw new Error(`Invalid material update payload (${updateRuleIssues.join('; ')})`);
@@ -2510,9 +2981,17 @@ export async function getShopByOwnerUid(ownerUid: string): Promise<Shop | null> 
       }
     );
     if (snap.empty) return null;
-    const mapped = mapShopDoc(snap.docs[0]);
-    const cachedMats = materialsCache.get(cleanId(mapped.id));
-    return cachedMats ? { ...mapped, materials: cachedMats.value } : mapped;
+    const mappedShops = snap.docs.map((d) => mapShopDoc(d));
+    const chosen =
+      mappedShops.find(
+        (s) =>
+          (s.verified === true || s.kycStatus === 'verified') &&
+          s.kycStatus !== 'rejected' &&
+          s.accountStatus !== 'suspended' &&
+          s.accountStatus !== 'deactivated'
+      ) ?? mappedShops[0];
+    const cachedMats = materialsCache.get(cleanId(chosen.id));
+    return cachedMats ? { ...chosen, materials: cachedMats.value } : chosen;
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
   }

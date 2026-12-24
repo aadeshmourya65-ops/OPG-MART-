@@ -6,6 +6,7 @@ import {
   canAccessRole,
   evaluateUrlAccess,
   isScreenAuthorizedForRole,
+  isValidUserRole,
   isVerifiedOwnerAdmin,
   OWNER_ADMIN_EMAIL,
   parseRequestedDashboardFromLocation,
@@ -14,6 +15,12 @@ import {
   resolvePostLoginRole,
   resolveSafeScreenForRole,
 } from '../src/utils/roleAccess';
+import {
+  isApprovedActiveDistributor,
+  isApprovedActiveRetailer,
+  isApprovedOwnerDistributor,
+  isApprovedOwnerShop,
+} from '../src/utils/businessRoleGuards';
 import type { Distributor, Shop } from '../src/types/opm';
 
 const approvedShop: Partial<Shop> = {
@@ -144,9 +151,23 @@ test('Scenario 4: Verified Owner login receives Admin + Customer + Retailer + Di
   }
 });
 
-// Scenario 5: Pending Retailer -> NO Retailer dashboard
-test('Scenario 5: Pending or rejected Retailer cannot access Retailer dashboard', () => {
-  for (const shop of [pendingShop, rejectedShop]) {
+// Scenario 5: Rejected/suspended Retailer -> NO Retailer dashboard; legacy pending -> immediately active
+test('Scenario 5: Legacy pending Retailer logs in immediately while rejected or suspended Retailer is blocked', () => {
+  const legacyPendingCtx = {
+    isAuthorizedAdmin: false,
+    storedAccountRole: 'retailer' as const,
+    ownedShop: pendingShop,
+    hasExistingProfile: true,
+    locationConfirmed: true,
+  };
+  assert.deepEqual(resolveAuthorizedRoles(legacyPendingCtx), ['retailer']);
+  const activeRes = resolvePostLoginRole('retailer', legacyPendingCtx);
+  assert.equal(activeRes.targetRole, 'retailer');
+  assert.equal(activeRes.targetScreen, 'home');
+  assert.equal(activeRes.showRoleSelector, false);
+
+  const suspendedShop: Partial<Shop> = { ...approvedShop, accountStatus: 'suspended' };
+  for (const shop of [rejectedShop, suspendedShop]) {
     const ctx = {
       isAuthorizedAdmin: false,
       storedAccountRole: 'retailer' as const,
@@ -169,27 +190,44 @@ test('Scenario 5: Pending or rejected Retailer cannot access Retailer dashboard'
   }
 });
 
-// Scenario 6: Pending Distributor -> NO Distributor dashboard
-test('Scenario 6: Pending Distributor cannot access Distributor dashboard', () => {
-  const ctx = {
+// Scenario 6: Legacy pending Distributor -> immediately active; rejected/suspended -> blocked
+test('Scenario 6: Legacy pending Distributor logs in immediately while rejected or suspended Distributor is blocked', () => {
+  const legacyPendingCtx = {
     isAuthorizedAdmin: false,
     storedAccountRole: 'distributor' as const,
     ownedDistributor: pendingDistributor,
     hasExistingProfile: true,
     locationConfirmed: true,
   };
-  assert.deepEqual(resolveAuthorizedRoles(ctx), ['customer']);
-  const loginRes = resolvePostLoginRole('distributor', ctx);
-  assert.equal(loginRes.targetRole, 'customer');
-  assert.equal(loginRes.showRoleSelector, false);
-  assert.equal(loginRes.pendingApprovalPortal, 'distributor');
-  assert.equal(isScreenAuthorizedForRole('distributor-dashboard', 'distributor', ctx), false);
+  assert.deepEqual(resolveAuthorizedRoles(legacyPendingCtx), ['distributor']);
+  const activeRes = resolvePostLoginRole('distributor', legacyPendingCtx);
+  assert.equal(activeRes.targetRole, 'distributor');
+  assert.equal(activeRes.targetScreen, 'distributor-dashboard');
+  assert.equal(activeRes.showRoleSelector, false);
 
-  const urlTarget = parseRequestedDashboardFromLocation({ pathname: '/distributor' });
-  assert.ok(urlTarget);
-  const urlEval = evaluateUrlAccess(urlTarget, ctx);
-  assert.equal(urlEval.allowed, false);
-  assert.equal(urlEval.deniedReason, 'pending_distributor');
+  const rejectedDist: Partial<Distributor> = { ...approvedDistributor, kycStatus: 'rejected' };
+  const suspendedDist: Partial<Distributor> = { ...approvedDistributor, accountStatus: 'suspended' };
+  for (const dist of [rejectedDist, suspendedDist]) {
+    const ctx = {
+      isAuthorizedAdmin: false,
+      storedAccountRole: 'distributor' as const,
+      ownedDistributor: dist,
+      hasExistingProfile: true,
+      locationConfirmed: true,
+    };
+    assert.deepEqual(resolveAuthorizedRoles(ctx), ['customer']);
+    const loginRes = resolvePostLoginRole('distributor', ctx);
+    assert.equal(loginRes.targetRole, 'customer');
+    assert.equal(loginRes.showRoleSelector, false);
+    assert.equal(loginRes.pendingApprovalPortal, 'distributor');
+    assert.equal(isScreenAuthorizedForRole('distributor-dashboard', 'distributor', ctx), false);
+
+    const urlTarget = parseRequestedDashboardFromLocation({ pathname: '/distributor' });
+    assert.ok(urlTarget);
+    const urlEval = evaluateUrlAccess(urlTarget, ctx);
+    assert.equal(urlEval.allowed, false);
+    assert.equal(urlEval.deniedReason, 'pending_distributor');
+  }
 });
 
 // Scenario 7: Customer attempting to access Retailer URL -> Access Denied
@@ -391,4 +429,82 @@ test('Welcome screen shows owner-gated Admin Console portal without exposing own
   );
   assert.match(rulesSrc, /kycStatus == 'verified'/);
   assert.match(rulesSrc, /kycStatus != 'rejected'/);
+});
+
+test('Out-of-stock Retailer and paused Distributor stay on their own dashboards while remaining hidden from public discovery', () => {
+  const outOfStockApprovedShop: Partial<Shop> = {
+    ...approvedShop,
+    inStock: false,
+  };
+  assert.equal(isApprovedActiveRetailer(outOfStockApprovedShop), false);
+  assert.equal(isApprovedOwnerShop(outOfStockApprovedShop), true);
+  assert.equal(isApprovedOwnerShop(pendingShop), true);
+  assert.equal(isApprovedOwnerShop(rejectedShop), false);
+  assert.equal(isApprovedOwnerShop({ ...approvedShop, accountStatus: 'suspended' }), false);
+
+  const retCtx = {
+    isAuthorizedAdmin: false,
+    storedAccountRole: 'retailer' as const,
+    ownedShop: outOfStockApprovedShop,
+    hasExistingProfile: true,
+  };
+  assert.deepEqual(resolveAuthorizedRoles(retCtx), ['retailer']);
+  const retRes = resolvePostLoginRole('retailer', retCtx);
+  assert.equal(retRes.targetRole, 'retailer');
+  assert.equal(retRes.targetScreen, 'home');
+  assert.equal(retRes.showRoleSelector, false);
+
+  const pausedApprovedDist: Partial<Distributor> = {
+    ...approvedDistributor,
+    active: false,
+  };
+  assert.equal(isApprovedActiveDistributor(pausedApprovedDist), false);
+  assert.equal(isApprovedOwnerDistributor(pausedApprovedDist), true);
+  assert.equal(isApprovedOwnerDistributor(pendingDistributor), true);
+  assert.equal(isApprovedOwnerDistributor({ ...approvedDistributor, kycStatus: 'rejected' }), false);
+  assert.equal(isApprovedOwnerDistributor({ ...approvedDistributor, accountStatus: 'deactivated' }), false);
+
+  const distCtx = {
+    isAuthorizedAdmin: false,
+    storedAccountRole: 'distributor' as const,
+    ownedDistributor: pausedApprovedDist,
+    hasExistingProfile: true,
+  };
+  assert.deepEqual(resolveAuthorizedRoles(distCtx), ['distributor']);
+  const distRes = resolvePostLoginRole('distributor', distCtx);
+  assert.equal(distRes.targetRole, 'distributor');
+  assert.equal(distRes.targetScreen, 'distributor-dashboard');
+  assert.equal(distRes.showRoleSelector, false);
+});
+
+test('Role validator and auth flow reject missing/invalid roles and never gate Email/Password business logins behind isVerifiedSession', () => {
+  assert.equal(isValidUserRole('customer'), true);
+  assert.equal(isValidUserRole('retailer'), true);
+  assert.equal(isValidUserRole('distributor'), true);
+  assert.equal(isValidUserRole('admin'), true);
+  assert.equal(isValidUserRole(''), false);
+  assert.equal(isValidUserRole('RETAILER'), false);
+  assert.equal(isValidUserRole('shopkeeper'), false);
+  assert.equal(isValidUserRole(null), false);
+  assert.equal(isValidUserRole(undefined), false);
+
+  const appSrc = fs.readFileSync(path.resolve('src/App.tsx'), 'utf8');
+  assert.doesNotMatch(appSrc, /Unverified session stays strictly on Customer Mode/);
+  assert.doesNotMatch(appSrc, /\} else if \(isVerifiedSession\) \{/);
+  assert.match(appSrc, /getUserProfile\(user\.uid, \{ forceRefresh: true \}\)/);
+  assert.match(appSrc, /deniedReason: 'missing_profile'/);
+  assert.match(appSrc, /deniedReason: 'invalid_role'/);
+  assert.match(appSrc, /deniedReason: 'lookup_failed'/);
+  assert.match(appSrc, /const \[ownedShop, setOwnedShop\] = useState<Shop \| null>\(null\)/);
+  assert.match(appSrc, /getDistributorById\(profile\.distributorId\)/);
+  assert.match(appSrc, /getShopById\(profile\.shopId\)/);
+
+  const fsSrc = fs.readFileSync(path.resolve('src/services/firestoreService.ts'), 'utf8');
+  assert.doesNotMatch(fsSrc, /role: \(d\.role as UserRole\) \|\| 'customer'/);
+
+  const deniedSrc = fs.readFileSync(path.resolve('src/components/RoleAccessScreens.tsx'), 'utf8');
+  assert.match(deniedSrc, /case 'missing_profile':/);
+  assert.match(deniedSrc, /case 'invalid_role':/);
+  assert.match(deniedSrc, /case 'lookup_failed':/);
+  assert.doesNotMatch(deniedSrc, /aadeshmourya65@gmail\.com/);
 });

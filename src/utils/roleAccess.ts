@@ -1,5 +1,14 @@
 import type { AppScreen, Distributor, Shop, UserRole } from '../types/opm';
-import { isApprovedActiveDistributor, isApprovedActiveRetailer } from './businessRoleGuards';
+import { isApprovedOwnerDistributor, isApprovedOwnerShop } from './businessRoleGuards';
+
+export const VALID_USER_ROLES = ['customer', 'retailer', 'distributor', 'admin'] as const;
+
+export function isValidUserRole(role: unknown): role is UserRole {
+  return (
+    typeof role === 'string' &&
+    (VALID_USER_ROLES as readonly string[]).includes(role)
+  );
+}
 
 export interface RoleAuthorizationContext {
   isAuthorizedAdmin: boolean;
@@ -33,7 +42,11 @@ export interface UrlAccessEvaluation {
     | 'pending_retailer'
     | 'pending_distributor'
     | 'cross_role_retailer_only'
-    | 'cross_role_distributor_only';
+    | 'cross_role_distributor_only'
+    | 'missing_profile'
+    | 'invalid_role'
+    | 'lookup_failed';
+  detailMessage?: string;
 }
 
 export const OWNER_ADMIN_EMAIL = 'aadeshmourya65@gmail.com';
@@ -48,11 +61,11 @@ export function isVerifiedOwnerAdmin(
 }
 
 export function isApprovedRetailerAccount(ownedShop?: Partial<Shop> | null): boolean {
-  return Boolean(ownedShop && isApprovedActiveRetailer(ownedShop));
+  return Boolean(ownedShop && isApprovedOwnerShop(ownedShop));
 }
 
 export function isApprovedDistributorAccount(ownedDistributor?: Partial<Distributor> | null): boolean {
-  return Boolean(ownedDistributor && isApprovedActiveDistributor(ownedDistributor));
+  return Boolean(ownedDistributor && isApprovedOwnerDistributor(ownedDistributor));
 }
 
 /**

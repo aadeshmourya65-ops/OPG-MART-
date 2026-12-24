@@ -51,7 +51,7 @@ import {
   formatAuthenticLocationLabel,
   getDistributorBusinessImage,
   getDistributorProductImage,
-  isApprovedActiveRetailer,
+  isApprovedOwnerShop,
 } from '../utils/businessRoleGuards';
 import {
   computeLineItemTotals,
@@ -507,7 +507,7 @@ export const RetailerDistributorMarketView: React.FC<RetailerDistributorMarketVi
     }
   };
 
-  const isRetailerPermitted = isApprovedActiveRetailer(myShop);
+  const isRetailerPermitted = isApprovedOwnerShop(myShop);
 
   if (!myShop) {
     return (

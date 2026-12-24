@@ -25,6 +25,7 @@ import {
   formatFirestorePermissionError,
   getFirestoreTimestampMicros,
   handleFirestoreError,
+  isCurrentUserBootstrappedAdmin,
   OperationType,
   subscribeResilientSnapshot,
 } from '../lib/firebase';
@@ -286,12 +287,34 @@ export async function getDistributorByOwnerUid(ownerUid: string): Promise<Distri
   if (!safeUid) return null;
   const path = 'distributors';
   try {
-    const q = query(collection(db, 'distributors'), where('ownerUid', '==', safeUid), limit(2));
+    const q = query(collection(db, 'distributors'), where('ownerUid', '==', safeUid), limit(10));
     const snap = await getDocs(q);
     if (snap.empty) return null;
-    return mapDistributorDoc(snap.docs[0]);
+    const mapped = snap.docs.map((d) => mapDistributorDoc(d));
+    return (
+      mapped.find(
+        (d) =>
+          (d.verified === true || d.kycStatus === 'verified') &&
+          d.kycStatus !== 'rejected' &&
+          d.accountStatus !== 'suspended' &&
+          d.accountStatus !== 'deactivated'
+      ) ?? mapped[0]
+    );
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function getDistributorById(distributorId: string): Promise<Distributor | null> {
+  const safeId = cleanId(distributorId);
+  if (!safeId) return null;
+  const path = `distributors/${safeId}`;
+  try {
+    const snap = await getDoc(doc(db, 'distributors', safeId));
+    if (!snap.exists()) return null;
+    return mapDistributorDoc(snap);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, path);
   }
 }
 
@@ -299,9 +322,22 @@ export async function saveDistributor(distributor: Distributor, isNew: boolean) 
   const safeId = cleanId(distributor.id);
   const path = `distributors/${safeId}`;
   try {
-    const activeUid = auth.currentUser?.uid;
-    if (!activeUid) {
+    const currentUser = auth.currentUser;
+    const activeUid = currentUser?.uid;
+    if (!activeUid || currentUser.isAnonymous) {
       throw new Error('Authentication required before saving distributor profile.');
+    }
+    if (
+      !isNew &&
+      distributor.ownerUid &&
+      distributor.ownerUid !== activeUid &&
+      !isCurrentUserBootstrappedAdmin()
+    ) {
+      const permErr = new Error(
+        'permission-denied: Only the distributor owner can update this profile.'
+      ) as Error & { code?: string };
+      permErr.code = 'permission-denied';
+      throw permErr;
     }
 
     const fullName = cleanString(distributor.fullName, 100);
@@ -349,8 +385,8 @@ export async function saveDistributor(distributor: Distributor, isNew: boolean) 
       categoryLabels: categoryLabels.slice(0, 20),
       lat,
       lng,
-      verified: isNew ? false : Boolean(distributor.verified),
-      kycStatus: isNew ? 'pending' : distributor.kycStatus,
+      verified: isNew ? true : Boolean(distributor.verified),
+      kycStatus: isNew ? 'verified' : distributor.kycStatus,
       active: isNew ? true : Boolean(distributor.active),
       ...(isNew ? { accountStatus: 'active' } : {}),
       updatedAt: serverTimestamp(),
@@ -393,7 +429,7 @@ export async function saveDistributor(distributor: Distributor, isNew: boolean) 
               delete patch.ownerUid;
               delete patch.verified;
               delete patch.kycStatus;
-              if (!existingData.createdAt) {
+              if (getFirestoreTimestampMicros(existingData.createdAt) === 0) {
                 patch.createdAt = serverTimestamp();
               } else {
                 patch.createdAt = existingData.createdAt;
@@ -414,11 +450,23 @@ export async function saveDistributor(distributor: Distributor, isNew: boolean) 
           delete body.kycStatus;
           const existingSnap = await getDoc(ref);
           if (existingSnap.exists()) {
-            beforeUpdatedAtMicros = getFirestoreTimestampMicros(existingSnap.data()?.updatedAt);
-            if (!existingSnap.data()?.createdAt) {
+            const existingData = existingSnap.data() || {};
+            if (
+              existingData.ownerUid &&
+              existingData.ownerUid !== activeUid &&
+              !isCurrentUserBootstrappedAdmin()
+            ) {
+              const permErr = new Error(
+                'permission-denied: Only the distributor owner can update this profile.'
+              ) as Error & { code?: string };
+              permErr.code = 'permission-denied';
+              throw permErr;
+            }
+            beforeUpdatedAtMicros = getFirestoreTimestampMicros(existingData.updatedAt);
+            if (getFirestoreTimestampMicros(existingData.createdAt) === 0) {
               body.createdAt = serverTimestamp();
             } else {
-              body.createdAt = existingSnap.data()?.createdAt;
+              body.createdAt = existingData.createdAt;
             }
           }
           await updateDoc(ref, body);

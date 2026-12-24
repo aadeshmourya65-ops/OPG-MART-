@@ -113,6 +113,7 @@ import {
   DistrictRetailerPageResult,
   fetchTargetedDistrictRetailerShops,
   fetchVerifiedRetailerShopsPage,
+  getDistributorById,
   getDistributorByOwnerUid,
   saveDistributor,
   subscribeToDistrictRetailerShops,
@@ -166,12 +167,14 @@ import {
 import {
   isApprovedActiveDistributor,
   isApprovedActiveRetailer,
+  isApprovedOwnerDistributor,
 } from './utils/businessRoleGuards';
 import {
   canAccessRole,
   evaluateUrlAccess,
   getHomeScreenForRole,
   isScreenAuthorizedForRole,
+  isValidUserRole,
   isVerifiedOwnerAdmin,
   parseRequestedDashboardFromLocation,
   resolveAuthorizedRoles,
@@ -507,6 +510,7 @@ export default function App() {
   const [transactions, setTransactions] = useState<WalletTransaction[]>([]);
   const [rentalSettings, setRentalSettings] = useState<RentalSettings>(INITIAL_RENTAL_SETTINGS);
   const [distributors, setDistributors] = useState<Distributor[]>([]);
+  const [ownedShop, setOwnedShop] = useState<Shop | null>(null);
   const [ownedDistributor, setOwnedDistributor] = useState<Distributor | null>(null);
   const [distributorPayoutInfo, setDistributorPayoutInfo] = useState<{
     bankAccount: string;
@@ -972,6 +976,7 @@ export default function App() {
           setTransactions([]);
           setAllUsers([]);
           setDistributors([]);
+          setOwnedShop(null);
           setOwnedDistributor(null);
           setDistributorPayoutInfo({ bankAccount: '', ifscCode: '', upiId: '', panNumber: '' });
           setDistrictShops([]);
@@ -1142,9 +1147,6 @@ export default function App() {
           );
           setUserAdminNote(profile.adminNote || '');
 
-          const isVerifiedSession = Boolean(
-            user.emailVerified || (user.phoneNumber && user.phoneNumber.length >= 10)
-          );
           const screenAfterProfileFetch = activeScreenRef.current;
           const skipRoleAndScreenRouting =
             authTransitionInFlightRef.current ||
@@ -1158,13 +1160,20 @@ export default function App() {
               user.emailVerified,
               ADMIN_EMAIL
             );
-            const loadedRole: UserRole = isVerifiedOwner
-              ? 'admin'
-              : profile.role === 'retailer'
-                ? 'retailer'
-                : profile.role === 'distributor'
-                  ? 'distributor'
-                  : 'customer';
+
+            // Reject invalid or unauthorized stored roles instead of silently opening Customer Dashboard.
+            if (!isVerifiedOwner && (!isValidUserRole(profile.role) || profile.role === 'admin')) {
+              setAccessDeniedEval({
+                allowed: false,
+                requiredRole: 'customer',
+                targetScreen: 'home',
+                deniedReason: 'invalid_role',
+              });
+              setScreen('access-denied');
+              return;
+            }
+
+            const loadedRole: UserRole = isVerifiedOwner ? 'admin' : (profile.role as UserRole);
             setStoredAccountRole(loadedRole);
 
             const pendingUrlTarget = requestedUrlTargetRef.current;
@@ -1184,9 +1193,13 @@ export default function App() {
               } else {
                 setScreen((curr) => (curr === 'welcome' ? 'role-select' : curr));
               }
-            } else if (isVerifiedSession) {
+            } else {
+              // Check actual owned shop/distributor records for ALL authenticated non-anonymous users
+              // (including Email/Password sessions where emailVerified may be false).
               let myDist: Distributor | null = null;
-              let ownedShop: Shop | null = null;
+              let fetchedOwnedShop: Shop | null = null;
+              let distLookupFailed = false;
+              let shopLookupFailed = false;
 
               if (
                 loadedRole === 'distributor' ||
@@ -1206,7 +1219,25 @@ export default function App() {
                     )
                   );
                 } catch {
+                  distLookupFailed = true;
                   myDist = null;
+                }
+                if (!myDist && profile.distributorId) {
+                  try {
+                    const directDist = await withTimeout(
+                      getDistributorById(profile.distributorId),
+                      12000,
+                      getActiveLanguage() === 'hi'
+                        ? 'वितरक विवरण प्राप्त करने का समय समाप्त हो गया।'
+                        : 'Distributor lookup timed out.'
+                    );
+                    if (directDist && directDist.ownerUid === user.uid) {
+                      myDist = directDist;
+                      distLookupFailed = false;
+                    }
+                  } catch {
+                    distLookupFailed = true;
+                  }
                 }
                 if (!active || authTransitionInFlightRef.current) return;
                 if (myDist) {
@@ -1218,6 +1249,8 @@ export default function App() {
                       distributorId: myDist.id,
                     }).catch(() => undefined);
                   }
+                } else if (!distLookupFailed) {
+                  setOwnedDistributor(null);
                 }
               }
 
@@ -1228,7 +1261,7 @@ export default function App() {
                 !myDist
               ) {
                 try {
-                  ownedShop = await (
+                  fetchedOwnedShop = await (
                     prefetchedShopPromise ??
                     withTimeout(
                       getShopByOwnerUid(user.uid),
@@ -1239,57 +1272,92 @@ export default function App() {
                     )
                   );
                 } catch {
-                  ownedShop = null;
+                  shopLookupFailed = true;
+                  fetchedOwnedShop = null;
+                }
+                if (!fetchedOwnedShop && profile.shopId) {
+                  try {
+                    const directShopRes = await withTimeout(
+                      getShopById(profile.shopId),
+                      12000,
+                      getActiveLanguage() === 'hi'
+                        ? 'दुकान विवरण प्राप्त करने का समय समाप्त हो गया।'
+                        : 'Shop lookup timed out.'
+                    );
+                    if (directShopRes.shop && directShopRes.shop.ownerUid === user.uid) {
+                      fetchedOwnedShop = directShopRes.shop;
+                      shopLookupFailed = false;
+                    }
+                  } catch {
+                    shopLookupFailed = true;
+                  }
                 }
                 if (!active || authTransitionInFlightRef.current) return;
-                if (ownedShop) {
-                  setActiveRetailerShopId(ownedShop.id);
+                if (fetchedOwnedShop) {
+                  setOwnedShop(fetchedOwnedShop);
+                  setActiveRetailerShopId(fetchedOwnedShop.id);
                   setRetailerProfile((prev) => ({
                     ...prev,
-                    fullName: ownedShop!.ownerName || prev.fullName,
-                    shopName: ownedShop!.name || prev.shopName,
-                    shopType: ownedShop!.shopType || prev.shopType,
-                    bio: ownedShop!.bio || prev.bio,
-                    ownerPhoto: ownedShop!.ownerPhoto || prev.ownerPhoto,
-                    shopPhoto: ownedShop!.shopPhoto || prev.shopPhoto,
-                    villageLocality: ownedShop!.villageLocality || prev.villageLocality,
-                    town: ownedShop!.town || prev.town,
-                    city: ownedShop!.city || prev.city,
-                    tehsil: ownedShop!.tehsil || prev.tehsil,
-                    district: ownedShop!.district || prev.district,
-                    state: ownedShop!.state || prev.state,
-                    pincode: ownedShop!.pincode || prev.pincode,
-                    country: ownedShop!.country || prev.country,
-                    locationSource: ownedShop!.locationSource || prev.locationSource,
-                    gstNumber: ownedShop!.gstNumber || prev.gstNumber,
-                    panNumber: ownedShop!.panNumber || prev.panNumber,
-                    upiId: ownedShop!.upiId || prev.upiId,
-                    mobile: ownedShop!.contact || prev.mobile,
-                    lat: ownedShop!.lat || prev.lat,
-                    lng: ownedShop!.lng || prev.lng,
-                    coverageAreaKm: ownedShop!.coverageAreaKm,
-                    fare5Km: ownedShop!.fare5Km,
-                    fare10Km: ownedShop!.fare10Km,
-                    fare15Km: ownedShop!.fare15Km,
-                    deliveryBaseFee: ownedShop!.deliveryBaseFee,
-                    deliveryExtraPerKm: ownedShop!.deliveryExtraPerKm,
+                    fullName: fetchedOwnedShop!.ownerName || prev.fullName,
+                    shopName: fetchedOwnedShop!.name || prev.shopName,
+                    shopType: fetchedOwnedShop!.shopType || prev.shopType,
+                    bio: fetchedOwnedShop!.bio || prev.bio,
+                    ownerPhoto: fetchedOwnedShop!.ownerPhoto || prev.ownerPhoto,
+                    shopPhoto: fetchedOwnedShop!.shopPhoto || prev.shopPhoto,
+                    villageLocality: fetchedOwnedShop!.villageLocality || prev.villageLocality,
+                    town: fetchedOwnedShop!.town || prev.town,
+                    city: fetchedOwnedShop!.city || prev.city,
+                    tehsil: fetchedOwnedShop!.tehsil || prev.tehsil,
+                    district: fetchedOwnedShop!.district || prev.district,
+                    state: fetchedOwnedShop!.state || prev.state,
+                    pincode: fetchedOwnedShop!.pincode || prev.pincode,
+                    country: fetchedOwnedShop!.country || prev.country,
+                    locationSource: fetchedOwnedShop!.locationSource || prev.locationSource,
+                    gstNumber: fetchedOwnedShop!.gstNumber || prev.gstNumber,
+                    panNumber: fetchedOwnedShop!.panNumber || prev.panNumber,
+                    upiId: fetchedOwnedShop!.upiId || prev.upiId,
+                    mobile: fetchedOwnedShop!.contact || prev.mobile,
+                    lat: fetchedOwnedShop!.lat || prev.lat,
+                    lng: fetchedOwnedShop!.lng || prev.lng,
+                    coverageAreaKm: fetchedOwnedShop!.coverageAreaKm,
+                    fare5Km: fetchedOwnedShop!.fare5Km,
+                    fare10Km: fetchedOwnedShop!.fare10Km,
+                    fare15Km: fetchedOwnedShop!.fare15Km,
+                    deliveryBaseFee: fetchedOwnedShop!.deliveryBaseFee,
+                    deliveryExtraPerKm: fetchedOwnedShop!.deliveryExtraPerKm,
                   }));
                   if (!profile.shopId) {
                     void saveUserProfile(user.uid, {
                       ...profile,
                       role: 'retailer',
-                      shopId: ownedShop.id,
+                      shopId: fetchedOwnedShop.id,
                     }).catch(() => undefined);
                   }
-                } else {
+                } else if (!shopLookupFailed) {
+                  setOwnedShop(null);
                   setActiveRetailerShopId('');
                 }
+              }
+
+              // Never silently downgrade a Retailer/Distributor to Customer if their business doc lookup failed.
+              if (
+                (loadedRole === 'retailer' && !fetchedOwnedShop && shopLookupFailed) ||
+                (loadedRole === 'distributor' && !myDist && distLookupFailed)
+              ) {
+                setAccessDeniedEval({
+                  allowed: false,
+                  requiredRole: loadedRole,
+                  targetScreen: getHomeScreenForRole(loadedRole),
+                  deniedReason: 'lookup_failed',
+                });
+                setScreen('access-denied');
+                return;
               }
 
               const bootCtx = {
                 isAuthorizedAdmin: false,
                 storedAccountRole: loadedRole,
-                ownedShop,
+                ownedShop: fetchedOwnedShop,
                 ownedDistributor: myDist,
               };
               const bootAllowedRoles = resolveAuthorizedRoles(bootCtx);
@@ -1299,7 +1367,13 @@ export default function App() {
                 requestedUrlTargetRef.current = null;
                 const evalRes = evaluateUrlAccess(pendingUrlTarget, bootCtx);
                 if (!evalRes.allowed) {
-                  setRole(bootAllowedRoles.includes('retailer') ? 'retailer' : bootAllowedRoles.includes('distributor') ? 'distributor' : 'customer');
+                  setRole(
+                    bootAllowedRoles.includes('retailer')
+                      ? 'retailer'
+                      : bootAllowedRoles.includes('distributor')
+                        ? 'distributor'
+                        : 'customer'
+                  );
                   setAccessDeniedEval(evalRes);
                   setScreen('access-denied');
                   return;
@@ -1308,24 +1382,61 @@ export default function App() {
                 setRole(evalRes.requiredRole);
                 writeBootHint(user.uid, {
                   role: evalRes.requiredRole,
-                  shopId: ownedShop?.id || profile.shopId,
+                  shopId: fetchedOwnedShop?.id || profile.shopId,
                   distributorId: myDist?.id || profile.distributorId,
                 });
                 setScreen(evalRes.targetScreen);
                 return;
               }
 
+              // Never treat pending/rejected Retailer or Distributor accounts as Customer Dashboard users.
+              if (
+                (loadedRole === 'distributor' || myDist?.id) &&
+                !bootAllowedRoles.includes('distributor') &&
+                !bootAllowedRoles.includes('retailer')
+              ) {
+                setRole('customer');
+                setAccessDeniedEval({
+                  allowed: false,
+                  requiredRole: 'distributor',
+                  targetScreen: 'distributor-dashboard',
+                  deniedReason: 'pending_distributor',
+                });
+                setScreen('access-denied');
+                return;
+              }
+
+              if (
+                (loadedRole === 'retailer' || fetchedOwnedShop?.id) &&
+                !bootAllowedRoles.includes('retailer') &&
+                !bootAllowedRoles.includes('distributor')
+              ) {
+                setRole('customer');
+                setAccessDeniedEval({
+                  allowed: false,
+                  requiredRole: 'retailer',
+                  targetScreen: 'home',
+                  deniedReason: 'pending_retailer',
+                });
+                setScreen('access-denied');
+                return;
+              }
+
               // Strict single-role lock for all non-owner accounts.
               const lockedRole: UserRole = bootAllowedRoles[0] || 'customer';
+              setAccessDeniedEval(null);
               setRole(lockedRole);
               writeBootHint(user.uid, {
                 role: lockedRole,
-                shopId: ownedShop?.id || profile.shopId,
+                shopId: fetchedOwnedShop?.id || profile.shopId,
                 distributorId: myDist?.id || profile.distributorId,
               });
               if (lockedRole === 'distributor') {
                 setScreen((curr) =>
-                  curr === 'welcome' || curr === 'role-select' || curr === 'home'
+                  curr === 'welcome' ||
+                  curr === 'role-select' ||
+                  curr === 'home' ||
+                  curr === 'access-denied'
                     ? 'distributor-dashboard'
                     : curr
                 );
@@ -1333,6 +1444,7 @@ export default function App() {
                 setScreen((curr) =>
                   curr === 'welcome' ||
                   curr === 'role-select' ||
+                  curr === 'access-denied' ||
                   curr === 'distributor-dashboard' ||
                   curr === 'distributor-catalog' ||
                   curr === 'distributor-orders' ||
@@ -1344,6 +1456,7 @@ export default function App() {
                 setScreen((curr) =>
                   curr === 'welcome' ||
                   curr === 'role-select' ||
+                  curr === 'access-denied' ||
                   curr === 'distributor-dashboard' ||
                   curr === 'distributor-catalog' ||
                   curr === 'distributor-orders' ||
@@ -1352,10 +1465,6 @@ export default function App() {
                     : curr
                 );
               }
-            } else {
-              // Unverified session stays strictly on Customer Mode.
-              setRole('customer');
-              setScreen((curr) => (curr === 'welcome' ? 'home' : curr));
             }
           }
         } else {
@@ -1371,6 +1480,28 @@ export default function App() {
             mobile: prev.mobile || user.phoneNumber || '',
             email: prev.email || user.email || '',
           }));
+
+          const screenWhenMissingProfile = activeScreenRef.current;
+          const isAuthOrRegFlow =
+            authTransitionInFlightRef.current ||
+            screenWhenMissingProfile === 'welcome' ||
+            screenWhenMissingProfile === 'customer-register' ||
+            screenWhenMissingProfile === 'retailer-register' ||
+            screenWhenMissingProfile === 'distributor-register';
+          const isVerifiedOwnerMissingDoc = isVerifiedOwnerAdmin(
+            user.email,
+            user.emailVerified,
+            ADMIN_EMAIL
+          );
+          if (!isAuthOrRegFlow && !isVerifiedOwnerMissingDoc) {
+            setAccessDeniedEval({
+              allowed: false,
+              requiredRole: 'customer',
+              targetScreen: 'home',
+              deniedReason: 'missing_profile',
+            });
+            setScreen('access-denied');
+          }
         }
       } catch (err) {
         if (active) {
@@ -1739,9 +1870,10 @@ export default function App() {
     const notifType = pendingDeepLinkOrder.notifType || '';
     const targetRole = pendingDeepLinkOrder.targetRole || '';
 
-    const ownedShopForDeepLink = shops.find((s) => s.ownerUid === authUser.uid) ?? null;
+    const ownedShopForDeepLink =
+      shops.find((s) => s.ownerUid === authUser.uid) ?? ownedShop ?? null;
     const ownedDistForDeepLink =
-      distributors.find((d) => d.ownerUid === authUser.uid) ?? ownedDistributor;
+      distributors.find((d) => d.ownerUid === authUser.uid) ?? ownedDistributor ?? null;
     const deepLinkCtx = {
       isAuthorizedAdmin,
       storedAccountRole,
@@ -2541,10 +2673,10 @@ export default function App() {
 
   const navigate = (next: AppScreen) => {
     const ownedShopNow = authUser
-      ? shops.find((s) => s.ownerUid === authUser.uid) ?? null
+      ? shops.find((s) => s.ownerUid === authUser.uid) ?? ownedShop ?? null
       : null;
     const ownedDistNow = authUser
-      ? distributors.find((d) => d.ownerUid === authUser.uid) ?? ownedDistributor
+      ? distributors.find((d) => d.ownerUid === authUser.uid) ?? ownedDistributor ?? null
       : null;
     const navCtx = {
       isAuthorizedAdmin,
@@ -2670,52 +2802,130 @@ export default function App() {
       }
 
       const existing = await withTimeout(
-        getUserProfile(user.uid),
+        getUserProfile(user.uid, { forceRefresh: true }),
         15000,
         isHi
           ? 'फ़ायरबेस फ़ायरस्टोर से जुड़ने में असमर्थ। कृपया इंटरनेट जांचें और पुनः प्रयास करें।'
           : 'Unable to connect to Firebase Firestore. Please check your internet connection and retry.'
       );
 
+      if (existing && (!isValidUserRole(existing.role) || existing.role === 'admin')) {
+        const msg = isHi
+          ? 'आपके खाते की भूमिका (role) अमान्य या अनधिकृत है। कृपया Admin से संपर्क करें।'
+          : 'Your account has an invalid or unauthorized role. Customer Dashboard was not opened.';
+        setAccessDeniedEval({
+          allowed: false,
+          requiredRole: 'customer',
+          targetScreen: 'home',
+          deniedReason: 'invalid_role',
+          detailMessage: msg,
+        });
+        setScreen('access-denied');
+        showToast(msg);
+        return;
+      }
+
       // Always verify actual owned Retailer shop & Distributor records before granting any business role.
       let ownedDist: Distributor | null =
-        distributors.find((d) => d.ownerUid === user.uid) ?? ownedDistributor ?? null;
+        distributors.find((d) => d.ownerUid === user.uid) ??
+        (ownedDistributor?.ownerUid === user.uid ? ownedDistributor : null);
+      let distLookupFailed = false;
       if (!ownedDist) {
         try {
           ownedDist = await withTimeout(
             getDistributorByOwnerUid(user.uid),
-            6000,
+            14000,
             isHi ? 'वितरक विवरण प्राप्त करने का समय समाप्त हो गया।' : 'Distributor lookup timed out.'
           );
         } catch {
+          distLookupFailed = true;
           ownedDist = null;
+        }
+      }
+      if (!ownedDist && existing?.distributorId) {
+        try {
+          const directDist = await withTimeout(
+            getDistributorById(existing.distributorId),
+            12000,
+            isHi ? 'वितरक विवरण प्राप्त करने का समय समाप्त हो गया।' : 'Distributor lookup timed out.'
+          );
+          if (directDist && directDist.ownerUid === user.uid) {
+            ownedDist = directDist;
+            distLookupFailed = false;
+          }
+        } catch {
+          distLookupFailed = true;
         }
       }
       if (ownedDist) {
         setOwnedDistributor(ownedDist);
       }
 
-      let ownedShop: Shop | null =
-        shops.find((s) => s.ownerUid === user.uid) ?? null;
-      if (!ownedShop) {
+      let fetchedOwnedShop: Shop | null =
+        shops.find((s) => s.ownerUid === user.uid) ??
+        (ownedShop?.ownerUid === user.uid ? ownedShop : null);
+      let shopLookupFailed = false;
+      if (!fetchedOwnedShop) {
         try {
-          ownedShop = await withTimeout(
+          fetchedOwnedShop = await withTimeout(
             getShopByOwnerUid(user.uid),
-            6000,
+            14000,
             isHi ? 'दुकान विवरण प्राप्त करने का समय समाप्त हो गया।' : 'Shop lookup timed out.'
           );
         } catch {
-          ownedShop = null;
+          shopLookupFailed = true;
+          fetchedOwnedShop = null;
+        }
+      }
+      if (!fetchedOwnedShop && existing?.shopId) {
+        try {
+          const directShopRes = await withTimeout(
+            getShopById(existing.shopId),
+            12000,
+            isHi ? 'दुकान विवरण प्राप्त करने का समय समाप्त हो गया।' : 'Shop lookup timed out.'
+          );
+          if (directShopRes.shop && directShopRes.shop.ownerUid === user.uid) {
+            fetchedOwnedShop = directShopRes.shop;
+            shopLookupFailed = false;
+          }
+        } catch {
+          shopLookupFailed = true;
         }
       }
 
       const existingStoredRole: UserRole =
-        existing?.role === 'retailer' || existing?.role === 'distributor'
-          ? existing.role
-          : 'customer';
+        existing && isValidUserRole(existing.role) ? existing.role : 'customer';
+
+      if (
+        (existingStoredRole === 'retailer' && !fetchedOwnedShop && shopLookupFailed) ||
+        (existingStoredRole === 'distributor' && !ownedDist && distLookupFailed) ||
+        (selectedRole === 'retailer' && !fetchedOwnedShop && shopLookupFailed) ||
+        (selectedRole === 'distributor' && !ownedDist && distLookupFailed)
+      ) {
+        const msg = isHi
+          ? 'आपके व्यवसाय प्रोफ़ाइल का सत्यापन नहीं हो सका। कृपया इंटरनेट जाँचें और पुनः प्रयास करें।'
+          : 'Could not verify your business profile from Firestore. Please check your connection and try again.';
+        setAccessDeniedEval({
+          allowed: false,
+          requiredRole:
+            existingStoredRole === 'distributor' || selectedRole === 'distributor'
+              ? 'distributor'
+              : 'retailer',
+          targetScreen:
+            existingStoredRole === 'distributor' || selectedRole === 'distributor'
+              ? 'distributor-dashboard'
+              : 'home',
+          deniedReason: 'lookup_failed',
+          detailMessage: msg,
+        });
+        setScreen('access-denied');
+        showToast(msg);
+        return;
+      }
+
       const resolvedPersistedRole = resolvePersistableProfileRole(
         existingStoredRole,
-        ownedShop,
+        fetchedOwnedShop,
         ownedDist
       );
 
@@ -2773,58 +2983,60 @@ export default function App() {
         // Never overwrite existing.role when syncing phone / shopId / distributorId.
         const needsPhoneSync = Boolean(verifiedPhone && !existing.mobile);
         const needsDistLink = Boolean(ownedDist && !existing.distributorId);
-        const needsShopLink = Boolean(ownedShop && !existing.shopId);
+        const needsShopLink = Boolean(fetchedOwnedShop && !existing.shopId);
         if (needsPhoneSync || needsDistLink || needsShopLink) {
           void saveUserProfile(user.uid, {
             ...existing,
             role: resolvedPersistedRole,
             mobile: verifiedPhone || existing.mobile,
-            shopId: ownedShop?.id || existing.shopId,
+            shopId: fetchedOwnedShop?.id || existing.shopId,
             distributorId: ownedDist?.id || existing.distributorId,
           }).catch(() => undefined);
         }
       }
 
-      if (ownedShop) {
-        setActiveRetailerShopId(ownedShop.id);
+      if (fetchedOwnedShop) {
+        setOwnedShop(fetchedOwnedShop);
+        setActiveRetailerShopId(fetchedOwnedShop.id);
         setRetailerProfile((prev) => ({
           ...prev,
-          fullName: ownedShop.ownerName || prev.fullName,
-          shopName: ownedShop.name || prev.shopName,
-          shopType: ownedShop.shopType || prev.shopType,
-          bio: ownedShop.bio || prev.bio,
-          ownerPhoto: ownedShop.ownerPhoto || prev.ownerPhoto,
-          shopPhoto: ownedShop.shopPhoto || prev.shopPhoto,
-          villageLocality: ownedShop.villageLocality || prev.villageLocality,
-          town: ownedShop.town || prev.town,
-          city: ownedShop.city || prev.city,
-          tehsil: ownedShop.tehsil || prev.tehsil,
-          district: ownedShop.district || prev.district,
-          state: ownedShop.state || prev.state,
-          pincode: ownedShop.pincode || prev.pincode,
-          country: ownedShop.country || prev.country,
-          locationSource: ownedShop.locationSource || prev.locationSource,
-          gstNumber: ownedShop.gstNumber || prev.gstNumber,
-          panNumber: ownedShop.panNumber || prev.panNumber,
-          upiId: ownedShop.upiId || prev.upiId,
-          mobile: ownedShop.contact || prev.mobile,
-          lat: ownedShop.lat || prev.lat,
-          lng: ownedShop.lng || prev.lng,
-          coverageAreaKm: ownedShop.coverageAreaKm,
-          fare5Km: ownedShop.fare5Km,
-          fare10Km: ownedShop.fare10Km,
-          fare15Km: ownedShop.fare15Km,
-          deliveryBaseFee: ownedShop.deliveryBaseFee,
-          deliveryExtraPerKm: ownedShop.deliveryExtraPerKm,
+          fullName: fetchedOwnedShop.ownerName || prev.fullName,
+          shopName: fetchedOwnedShop.name || prev.shopName,
+          shopType: fetchedOwnedShop.shopType || prev.shopType,
+          bio: fetchedOwnedShop.bio || prev.bio,
+          ownerPhoto: fetchedOwnedShop.ownerPhoto || prev.ownerPhoto,
+          shopPhoto: fetchedOwnedShop.shopPhoto || prev.shopPhoto,
+          villageLocality: fetchedOwnedShop.villageLocality || prev.villageLocality,
+          town: fetchedOwnedShop.town || prev.town,
+          city: fetchedOwnedShop.city || prev.city,
+          tehsil: fetchedOwnedShop.tehsil || prev.tehsil,
+          district: fetchedOwnedShop.district || prev.district,
+          state: fetchedOwnedShop.state || prev.state,
+          pincode: fetchedOwnedShop.pincode || prev.pincode,
+          country: fetchedOwnedShop.country || prev.country,
+          locationSource: fetchedOwnedShop.locationSource || prev.locationSource,
+          gstNumber: fetchedOwnedShop.gstNumber || prev.gstNumber,
+          panNumber: fetchedOwnedShop.panNumber || prev.panNumber,
+          upiId: fetchedOwnedShop.upiId || prev.upiId,
+          mobile: fetchedOwnedShop.contact || prev.mobile,
+          lat: fetchedOwnedShop.lat || prev.lat,
+          lng: fetchedOwnedShop.lng || prev.lng,
+          coverageAreaKm: fetchedOwnedShop.coverageAreaKm,
+          fare5Km: fetchedOwnedShop.fare5Km,
+          fare10Km: fetchedOwnedShop.fare10Km,
+          fare15Km: fetchedOwnedShop.fare15Km,
+          deliveryBaseFee: fetchedOwnedShop.deliveryBaseFee,
+          deliveryExtraPerKm: fetchedOwnedShop.deliveryExtraPerKm,
         }));
-      } else {
+      } else if (!shopLookupFailed) {
+        setOwnedShop(null);
         setActiveRetailerShopId('');
       }
 
       const resolution = resolvePostLoginRole(selectedRole, {
         isAuthorizedAdmin: false,
         storedAccountRole: resolvedPersistedRole,
-        ownedShop,
+        ownedShop: fetchedOwnedShop,
         ownedDistributor: ownedDist,
         hasExistingProfile: Boolean(existing),
         locationConfirmed: Boolean(existing?.locationConfirmed),
@@ -2833,7 +3045,7 @@ export default function App() {
       setStoredAccountRole(resolvedPersistedRole);
       writeBootHint(user.uid, {
         role: resolution.targetRole,
-        shopId: ownedShop?.id || existing?.shopId,
+        shopId: fetchedOwnedShop?.id || existing?.shopId,
         distributorId: ownedDist?.id || existing?.distributorId,
       });
       setRole(resolution.targetRole);
@@ -2910,7 +3122,7 @@ export default function App() {
         const postLoginCtx = {
           isAuthorizedAdmin: false,
           storedAccountRole: resolvedPersistedRole,
-          ownedShop,
+          ownedShop: fetchedOwnedShop,
           ownedDistributor: ownedDist,
         };
         const evalRes = evaluateUrlAccess(pendingUrlAfterLogin, postLoginCtx);
@@ -2925,7 +3137,9 @@ export default function App() {
       }
 
       if (
-        resolution.targetScreen === 'access-denied' &&
+        (resolution.targetScreen === 'access-denied' ||
+          resolution.pendingApprovalPortal === 'retailer' ||
+          resolution.pendingApprovalPortal === 'distributor') &&
         (resolution.pendingApprovalPortal === 'retailer' ||
           resolution.pendingApprovalPortal === 'distributor')
       ) {
@@ -2969,6 +3183,7 @@ export default function App() {
     setAccessDeniedEval(null);
     setCustomerProfile(EMPTY_CUSTOMER_PROFILE);
     setRetailerProfile(EMPTY_RETAILER_PROFILE);
+    setOwnedShop(null);
     setOwnedDistributor(null);
     setDistributorPayoutInfo({ bankAccount: '', ifscCode: '', upiId: '', panNumber: '' });
     setDistributors([]);
@@ -3012,20 +3227,24 @@ export default function App() {
     if (!authUser || authUser.isAnonymous) return undefined;
     const owned = shops.find((s) => s.ownerUid === authUser.uid);
     if (owned) return owned;
+    if (ownedShop && ownedShop.ownerUid === authUser.uid) return ownedShop;
     if (isAuthorizedAdmin && activeRetailerShopId) {
       return shops.find((s) => s.id === activeRetailerShopId);
     }
     return undefined;
-  }, [shops, activeRetailerShopId, authUser, isAuthorizedAdmin]);
+  }, [shops, ownedShop, activeRetailerShopId, authUser, isAuthorizedAdmin]);
 
   const roleAuthContext = useMemo(
     () => ({
       isAuthorizedAdmin,
       storedAccountRole,
-      ownedShop: authUser ? shops.find((s) => s.ownerUid === authUser.uid) ?? null : null,
+      ownedShop: authUser
+        ? shops.find((s) => s.ownerUid === authUser.uid) ??
+          (ownedShop?.ownerUid === authUser.uid ? ownedShop : null)
+        : null,
       ownedDistributor: myDistributor,
     }),
-    [isAuthorizedAdmin, storedAccountRole, authUser, shops, myDistributor]
+    [isAuthorizedAdmin, storedAccountRole, authUser, shops, ownedShop, myDistributor]
   );
 
   const authorizedRoles = useMemo(
@@ -4621,6 +4840,21 @@ export default function App() {
             setScreen(isAuthorizedAdmin && authorizedRoles.length > 1 ? 'role-select' : getHomeScreenForRole(authorizedRoles[0] || 'customer'));
           }}
           onSignOut={handleSignOut}
+          onRetry={async () => {
+            if (!auth.currentUser) return;
+            try {
+              const targetRetryRole: UserRole =
+                accessDeniedEval.requiredRole === 'retailer' ||
+                accessDeniedEval.requiredRole === 'distributor'
+                  ? accessDeniedEval.requiredRole
+                  : storedAccountRole === 'retailer' || storedAccountRole === 'distributor'
+                    ? storedAccountRole
+                    : 'customer';
+              await handleAuthenticatedRole(targetRetryRole);
+            } catch (err) {
+              showToast(formatFirestorePermissionError(err));
+            }
+          }}
         />
         {languageSelectorModal}
       </>
@@ -4726,13 +4960,13 @@ export default function App() {
             onBack={() => setScreen('welcome')}
             onComplete={async (updated, croppedPhoto) => {
               const user = auth.currentUser;
-              if (!user) {
+              if (!user || user.isAnonymous) {
                 showToast(t('auth.pleaseVerifyFirst'));
                 return;
               }
               authTransitionInFlightRef.current = true;
               try {
-                await user.getIdToken(false);
+                await user.getIdToken(true).catch(() => user.getIdToken(false));
                 void initializeAndSyncFcmToken({
                   uid: user.uid,
                   role: 'customer',
@@ -4762,7 +4996,11 @@ export default function App() {
                 }
 
                 await saveUserProfile(user.uid, {
-                  role: 'customer',
+                  role: resolvePersistableProfileRole(
+                    storedAccountRole,
+                    roleAuthContext.ownedShop,
+                    roleAuthContext.ownedDistributor
+                  ),
                   preferredLanguage: language,
                   fullName: updated.fullName,
                   mobile: updated.mobile,
@@ -4890,8 +5128,9 @@ export default function App() {
                   ownerPhoto: updated.ownerPhoto,
                   shopPhoto: updated.shopPhoto,
                   bio: updated.bio,
-                  verified: false, // Pending Admin KYC approval before appearing in customer 15 KM discovery
-                  kycStatus: 'pending',
+                  verified: true,
+                  kycStatus: 'verified',
+                  accountStatus: 'active',
                   rating: 5.0,
                   reviewCount: 0,
                   lat: updated.lat,
@@ -4953,7 +5192,7 @@ export default function App() {
                 });
 
                 clearStableDraftId(shopDraftScope);
-                writeBootHint(user.uid, { role: 'customer', shopId: newShopId });
+                writeBootHint(user.uid, { role: 'retailer', shopId: newShopId });
                 const createdShop: Shop = {
                   ...newShopPayload,
                   distanceKm: 0,
@@ -4961,18 +5200,19 @@ export default function App() {
                   materials: [],
                 };
                 setShops((prev) => [createdShop, ...prev.filter((s) => s.id !== newShopId)]);
+                setOwnedShop(createdShop);
                 setRetailerProfile(updated);
                 setActiveRetailerShopId(newShopId);
                 setSelectedShopId(newShopId);
                 setStoredAccountRole('retailer');
-                // Pending Retailer must stay in Customer Mode until Admin approves the shop.
-                setRole('customer');
+                setRole('retailer');
                 setHistory([]);
+                setAccessDeniedEval(null);
                 setScreen('home');
                 showToast(
                   isHi
-                    ? `${updated.shopName} पंजीकृत हो गई! एडमिन स्वीकृति के बाद Retailer Dashboard खुलेगा।`
-                    : `${updated.shopName} submitted! Retailer Dashboard will unlock after Admin approval.`
+                    ? `${updated.shopName} सफलतापूर्वक सक्रिय हो गई! आपका Retailer Dashboard तैयार है।`
+                    : `${updated.shopName} is now active! Welcome to your Retailer Dashboard.`
                 );
               } finally {
                 authTransitionInFlightRef.current = false;
@@ -5011,13 +5251,13 @@ export default function App() {
             onBack={() => setScreen('welcome')}
             onComplete={async (distRecord, isNew) => {
               const user = auth.currentUser;
-              if (!user) {
+              if (!user || user.isAnonymous) {
                 showToast(t('auth.pleaseVerifyFirst'));
                 return;
               }
               authTransitionInFlightRef.current = true;
               try {
-                await user.getIdToken(false);
+                await user.getIdToken(true).catch(() => user.getIdToken(false));
                 void initializeAndSyncFcmToken({
                   uid: user.uid,
                   role: 'distributor',
@@ -5054,29 +5294,48 @@ export default function App() {
                   distributorId: distRecord.id,
                 });
 
-                const keepApprovedDist = !isNew && isApprovedActiveDistributor(distRecord);
+                const activeDistRecord: Distributor = isNew
+                  ? {
+                      ...distRecord,
+                      verified: true,
+                      kycStatus: 'verified',
+                      active: true,
+                      accountStatus: 'active',
+                    }
+                  : distRecord;
+                const keepActiveDist = isApprovedOwnerDistributor(activeDistRecord);
                 writeBootHint(user.uid, {
-                  role: keepApprovedDist ? 'distributor' : 'customer',
-                  distributorId: distRecord.id,
+                  role: keepActiveDist ? 'distributor' : 'customer',
+                  distributorId: activeDistRecord.id,
                 });
-                setOwnedDistributor(distRecord);
+                setOwnedDistributor(activeDistRecord);
                 setDistributors((prev) => [
-                  distRecord,
-                  ...prev.filter((d) => d.id !== distRecord.id),
+                  activeDistRecord,
+                  ...prev.filter((d) => d.id !== activeDistRecord.id),
                 ]);
                 setStoredAccountRole('distributor');
-                // Pending Distributor must stay in Customer Mode until Admin approves the account.
-                setRole(keepApprovedDist ? 'distributor' : 'customer');
+                setRole(keepActiveDist ? 'distributor' : 'customer');
                 setHistory([]);
-                setScreen(keepApprovedDist ? 'distributor-dashboard' : 'home');
+                if (keepActiveDist) {
+                  setAccessDeniedEval(null);
+                  setScreen('distributor-dashboard');
+                } else {
+                  setAccessDeniedEval({
+                    allowed: false,
+                    requiredRole: 'distributor',
+                    targetScreen: 'distributor-dashboard',
+                    deniedReason: 'pending_distributor',
+                  });
+                  setScreen('access-denied');
+                }
                 showToast(
                   isHi
-                    ? `${distRecord.companyName} (${distRecord.district}) सहेजा गया! ${
-                        keepApprovedDist ? '' : 'एडमिन स्वीकृति के बाद Distributor Dashboard खुलेगा।'
-                      }`
-                    : `${distRecord.companyName} (${distRecord.district}) saved! ${
-                        keepApprovedDist ? '' : 'Distributor Dashboard will unlock after Admin approval.'
-                      }`
+                    ? keepActiveDist
+                      ? `${activeDistRecord.companyName} (${activeDistRecord.district}) सक्रिय हो गया! आपका Distributor Dashboard तैयार है।`
+                      : `${activeDistRecord.companyName} वर्तमान में अवरुद्ध/निष्क्रिय है। कृपया एडमिन से संपर्क करें।`
+                    : keepActiveDist
+                      ? `${activeDistRecord.companyName} (${activeDistRecord.district}) is now active! Welcome to your Distributor Dashboard.`
+                      : `${activeDistRecord.companyName} is currently restricted by Admin.`
                 );
               } finally {
                 authTransitionInFlightRef.current = false;
@@ -6173,27 +6432,35 @@ export default function App() {
             </div>
           )}
 
-          {/* Pending Retailer / Distributor KYC notice inside Customer Mode (no business dashboard unlocked yet) */}
+          {/* Restricted Retailer / Distributor notice if an account was explicitly rejected/suspended by Admin */}
           {role === 'customer' &&
             !isAuthorizedAdmin &&
-            ((roleAuthContext.ownedShop?.id && !isApprovedActiveRetailer(roleAuthContext.ownedShop)) ||
+            ((roleAuthContext.ownedShop?.id &&
+              (roleAuthContext.ownedShop.kycStatus === 'rejected' ||
+                roleAuthContext.ownedShop.accountStatus === 'suspended' ||
+                roleAuthContext.ownedShop.accountStatus === 'deactivated')) ||
               (roleAuthContext.ownedDistributor?.id &&
-                !isApprovedActiveDistributor(roleAuthContext.ownedDistributor))) && (
-              <div className="mb-4 px-4 py-3 rounded-2xl bg-amber-50 border border-amber-200 flex items-center justify-between gap-3">
+                (roleAuthContext.ownedDistributor.kycStatus === 'rejected' ||
+                  roleAuthContext.ownedDistributor.accountStatus === 'suspended' ||
+                  roleAuthContext.ownedDistributor.accountStatus === 'deactivated'))) && (
+              <div className="mb-4 px-4 py-3 rounded-2xl bg-rose-50 border border-rose-200 flex items-center justify-between gap-3">
                 <div className="min-w-0">
-                  <p className="text-xs font-extrabold text-amber-900">
-                    {roleAuthContext.ownedShop?.id && !isApprovedActiveRetailer(roleAuthContext.ownedShop)
+                  <p className="text-xs font-extrabold text-rose-900">
+                    {roleAuthContext.ownedShop?.id &&
+                    (roleAuthContext.ownedShop.kycStatus === 'rejected' ||
+                      roleAuthContext.ownedShop.accountStatus === 'suspended' ||
+                      roleAuthContext.ownedShop.accountStatus === 'deactivated')
                       ? isHi
-                        ? 'रिटेलर आवेदन समीक्षाधीन (एडमिन स्वीकृति लंबित)'
-                        : 'Retailer Application Pending Admin Approval'
+                        ? 'रिटेलर खाता एडमिन द्वारा प्रतिबंधित/निष्क्रिय है'
+                        : 'Retailer Account Restricted by Admin'
                       : isHi
-                        ? 'डिस्ट्रीब्यूटर आवेदन समीक्षाधीन (एडमिन स्वीकृति लंबित)'
-                        : 'Distributor Application Pending Admin Approval'}
+                        ? 'डिस्ट्रीब्यूटर खाता एडमिन द्वारा प्रतिबंधित/निष्क्रिय है'
+                        : 'Distributor Account Restricted by Admin'}
                   </p>
-                  <p className="text-[11px] text-amber-800 leading-snug">
+                  <p className="text-[11px] text-rose-800 leading-snug">
                     {isHi
-                      ? 'स्वीकृति मिलने तक आप कस्टमर मोड का उपयोग कर सकते हैं।'
-                      : 'You can use Customer Mode while Admin reviews your application.'}
+                      ? 'पुनः सक्रिय कराने के लिए कृपया एडमिन सहायता से संपर्क करें।'
+                      : 'Please contact Admin support to reactivate your business account.'}
                   </p>
                 </div>
               </div>
@@ -6674,7 +6941,11 @@ export default function App() {
                 setRetailerProfile(p);
                 if (authUser) {
                   await saveUserProfile(authUser.uid, {
-                    role: 'retailer',
+                    role: resolvePersistableProfileRole(
+                      storedAccountRole,
+                      myRetailerShop,
+                      roleAuthContext.ownedDistributor
+                    ),
                     fullName: p.fullName,
                     mobile: p.mobile,
                     email: p.email,
