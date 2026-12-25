@@ -2686,7 +2686,15 @@ export async function addShopMaterial(material: MaterialItem) {
             );
             if (info.reasonCode) {
               errorToReport = new Error(`permission-denied: ${info.messageEn}`);
+            } else {
+              errorToReport = new Error(
+                `permission-denied: Shop status is approved/active but Firestore denied ${lastWriteOp} [kyc=${String(sd.kycStatus ?? 'missing')}, verified=${String(sd.verified ?? 'missing')}, acc=${String(sd.accountStatus ?? 'missing')}, ownerMatch=${serverShopOwnerUid === currentUser.uid}, admin=${isAdmin}, emailVerified=${Boolean(currentUser.emailVerified)}].`
+              );
             }
+          } else {
+            errorToReport = new Error(
+              `permission-denied: Admin write denied by Firestore rules [kyc=${String(sd.kycStatus ?? 'missing')}, verified=${String(sd.verified ?? 'missing')}, acc=${String(sd.accountStatus ?? 'missing')}, ownerMatch=${serverShopOwnerUid === currentUser.uid}, admin=${isAdmin}, emailVerified=${Boolean(currentUser.emailVerified)}].`
+            );
           }
         } else {
           errorToReport = new Error(

@@ -210,10 +210,10 @@ test('5. Material write rules align approved/active shop checks with businessRol
   const rules = fs.readFileSync(rulesPath, 'utf8');
 
   assert.match(rules, /function isApprovedActiveShopDataForWrite\(shop\)/);
-  assert.match(rules, /shop\.kycStatus\.lower\(\) in \['verified', 'approved'\]/);
-  assert.match(rules, /shop\.kycStatus\.lower\(\) != 'rejected'/);
+  assert.match(rules, /shop\.kycStatus\.trim\(\)\.lower\(\) in \['verified', 'approved'\]/);
+  assert.match(rules, /shop\.kycStatus\.trim\(\)\.lower\(\) != 'rejected'/);
   assert.match(rules, /shop\.accountStatus == null/);
-  assert.match(rules, /shop\.accountStatus\.lower\(\) == 'active'/);
+  assert.match(rules, /shop\.accountStatus\.trim\(\)\.lower\(\) == 'active'/);
 
   const matBlock = rules.match(/match \/materials\/\{materialId\} \{([\s\S]*?)\n      \}\n    \}/);
   assert.ok(matBlock, 'match /materials/{materialId} block must exist');
@@ -230,10 +230,12 @@ test('5. Material write rules align approved/active shop checks with businessRol
   assert.match(firebaseSrc, /suspended by admin/);
   assert.match(firebaseSrc, /deactivated by admin/);
   assert.match(firebaseSrc, /blocked by admin/);
+  assert.match(firebaseSrc, /shop status is approved\/active/);
 
   const fsSvc = fs.readFileSync(path.resolve(process.cwd(), 'src/services/firestoreService.ts'), 'utf8');
   assert.match(fsSvc, /serverShopKycStatus/);
   assert.match(fsSvc, /serverShopAccountStatus/);
+  assert.match(fsSvc, /Shop status is approved\/active but Firestore denied/);
 });
 
 

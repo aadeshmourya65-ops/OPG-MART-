@@ -70,14 +70,14 @@ service cloud.firestore {
     // while strictly blocking pending, rejected, suspended, deactivated, and blocked shops.
     function isApprovedActiveShopDataForWrite(shop) {
       return (
-          ('kycStatus' in shop && shop.kycStatus is string && shop.kycStatus.lower() in ['verified', 'approved'])
+          ('kycStatus' in shop && shop.kycStatus is string && shop.kycStatus.trim().lower() in ['verified', 'approved'])
           || ('verified' in shop && shop.verified == true)
         )
-        && (!('kycStatus' in shop) || !(shop.kycStatus is string) || shop.kycStatus.lower() != 'rejected')
+        && (!('kycStatus' in shop) || !(shop.kycStatus is string) || shop.kycStatus.trim().lower() != 'rejected')
         && (
           !('accountStatus' in shop)
           || shop.accountStatus == null
-          || (shop.accountStatus is string && (shop.accountStatus == '' || shop.accountStatus.lower() == 'active'))
+          || (shop.accountStatus is string && (shop.accountStatus.trim() == '' || shop.accountStatus.trim().lower() == 'active'))
         );
     }
 
