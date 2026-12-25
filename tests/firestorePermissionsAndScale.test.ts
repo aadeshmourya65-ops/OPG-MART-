@@ -561,6 +561,6 @@ test('11. Material idempotent update repairs legacy non-timestamp createdAt & tr
   );
   assert.match(fsServiceSrc, /const trimmedExistingOwnerUid = String\(existingData\.ownerUid \|\| ''\)\.trim\(\);/);
   assert.match(fsServiceSrc, /validateMaterialPayloadAgainstRules\(updatePayload,\s*safeShopId,\s*'update'\)/);
-  assert.match(fsServiceSrc, /handleFirestoreError\(err,\s*lastWriteOp,\s*path\);/);
+  assert.match(fsServiceSrc, /handleFirestoreError\((err|errorToReport),\s*lastWriteOp,\s*path\);/);
   assert.match(fsServiceSrc, /ownerUidMatchesServerShop:/);
 });

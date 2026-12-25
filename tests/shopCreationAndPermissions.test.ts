@@ -205,3 +205,35 @@ test('4. match /shops/{shopId} allow update separates Owner and Verified Admin b
   assert.ok(idBackfills.length >= 3, 'saveShop, adminToggleShopKyc, and updateShopCategory should backfill missing id');
 });
 
+test('5. Material write rules align approved/active shop checks with businessRoleGuards and preserve exact permission reasons', () => {
+  const rulesPath = path.resolve(process.cwd(), 'firestore.rules');
+  const rules = fs.readFileSync(rulesPath, 'utf8');
+
+  assert.match(rules, /function isApprovedActiveShopDataForWrite\(shop\)/);
+  assert.match(rules, /shop\.kycStatus\.lower\(\) in \['verified', 'approved'\]/);
+  assert.match(rules, /shop\.kycStatus\.lower\(\) != 'rejected'/);
+  assert.match(rules, /shop\.accountStatus == null/);
+  assert.match(rules, /shop\.accountStatus\.lower\(\) == 'active'/);
+
+  const matBlock = rules.match(/match \/materials\/\{materialId\} \{([\s\S]*?)\n      \}\n    \}/);
+  assert.ok(matBlock, 'match /materials/{materialId} block must exist');
+  const matWrites = matBlock[1];
+  assert.equal(
+    (matWrites.match(/isApprovedActiveShopDataForWrite\(get\(\/databases\/\$\(database\)\/documents\/shops\/\$\(shopId\)\)\.data\)/g) || []).length,
+    3,
+    'create, update, and delete under materials must use isApprovedActiveShopDataForWrite'
+  );
+
+  const firebaseSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/firebase.ts'), 'utf8');
+  assert.match(firebaseSrc, /pending admin approval/);
+  assert.match(firebaseSrc, /rejected by admin/);
+  assert.match(firebaseSrc, /suspended by admin/);
+  assert.match(firebaseSrc, /deactivated by admin/);
+  assert.match(firebaseSrc, /blocked by admin/);
+
+  const fsSvc = fs.readFileSync(path.resolve(process.cwd(), 'src/services/firestoreService.ts'), 'utf8');
+  assert.match(fsSvc, /serverShopKycStatus/);
+  assert.match(fsSvc, /serverShopAccountStatus/);
+});
+
+

@@ -2652,15 +2652,47 @@ export async function addShopMaterial(material: MaterialItem) {
       ...prev.filter((item) => item.id !== safeMatId),
     ]);
   } catch (err) {
+    let errorToReport: unknown = err;
     if (isFirestorePermissionDeniedError(err) && debugPayloadSummary) {
       let serverShopExists: boolean | null = null;
       let serverShopOwnerUid: string | null = null;
+      let serverShopKycStatus: unknown = null;
+      let serverShopVerified: unknown = null;
+      let serverShopAccountStatus: unknown = null;
       try {
         const freshShopSnap = await getDocFromServer(doc(db, 'shops', safeShopId));
         serverShopExists = freshShopSnap.exists();
-        serverShopOwnerUid = freshShopSnap.exists()
-          ? String(freshShopSnap.data()?.ownerUid || '').trim() || null
-          : null;
+        if (freshShopSnap.exists()) {
+          const sd = freshShopSnap.data() || {};
+          serverShopOwnerUid = String(sd.ownerUid || '').trim() || null;
+          serverShopKycStatus = sd.kycStatus ?? null;
+          serverShopVerified = sd.verified ?? null;
+          serverShopAccountStatus = sd.accountStatus ?? null;
+
+          if (!isAdmin && (!serverShopOwnerUid || serverShopOwnerUid !== currentUser.uid)) {
+            errorToReport = new Error(
+              `permission-denied: Only the owner of shop "${safeShopId}" (ownerUid=${serverShopOwnerUid || 'missing'}) can add products (signed in as ${currentUser.uid}).`
+            );
+          } else if (!isAdmin) {
+            const info = getBusinessRestrictionInfo(
+              {
+                id: safeShopId,
+                verified: Boolean(sd.verified),
+                kycStatus: normalizeBusinessKycStatus(sd.kycStatus, Boolean(sd.verified)),
+                accountStatus: String(sd.accountStatus ?? ''),
+                adminNote: sd.adminNote ? String(sd.adminNote) : undefined,
+              },
+              'retailer'
+            );
+            if (info.reasonCode) {
+              errorToReport = new Error(`permission-denied: ${info.messageEn}`);
+            }
+          }
+        } else {
+          errorToReport = new Error(
+            `permission-denied: Shop profile "${safeShopId}" does not exist in Firestore.`
+          );
+        }
       } catch {
         serverShopExists = null;
       }
@@ -2671,12 +2703,15 @@ export async function addShopMaterial(material: MaterialItem) {
         tokenRefreshAttempted,
         serverShopExists,
         serverShopOwnerUid,
+        serverShopKycStatus,
+        serverShopVerified,
+        serverShopAccountStatus,
         ownerUidMatchesServerShop:
           serverShopOwnerUid !== null ? serverShopOwnerUid === currentUser.uid : null,
         ...debugPayloadSummary,
       });
     }
-    handleFirestoreError(err, lastWriteOp, path);
+    handleFirestoreError(errorToReport, lastWriteOp, path);
   }
 }
 

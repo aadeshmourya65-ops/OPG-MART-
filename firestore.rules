@@ -57,11 +57,28 @@ service cloud.firestore {
     }
 
     // Approved & active shop check (reused across discovery, materials, barcodeLinks, wholesaleOrders)
+    // Kept with exact equality checks so Firestore static query analysis works for allow list queries.
     function isApprovedActiveShopData(shop) {
       return (('kycStatus' in shop && shop.kycStatus == 'verified')
           || ('verified' in shop && shop.verified == true))
         && (!('kycStatus' in shop) || shop.kycStatus != 'rejected')
         && (!('accountStatus' in shop) || shop.accountStatus == 'active');
+    }
+
+    // Single-document write-time check aligned with src/utils/businessRoleGuards.ts:
+    // tolerates case/blank legacy values ('approved', 'Verified', 'Active', '', null) on approved shops
+    // while strictly blocking pending, rejected, suspended, deactivated, and blocked shops.
+    function isApprovedActiveShopDataForWrite(shop) {
+      return (
+          ('kycStatus' in shop && shop.kycStatus is string && shop.kycStatus.lower() in ['verified', 'approved'])
+          || ('verified' in shop && shop.verified == true)
+        )
+        && (!('kycStatus' in shop) || !(shop.kycStatus is string) || shop.kycStatus.lower() != 'rejected')
+        && (
+          !('accountStatus' in shop)
+          || shop.accountStatus == null
+          || (shop.accountStatus is string && (shop.accountStatus == '' || shop.accountStatus.lower() == 'active'))
+        );
     }
 
     // Non-restricted distributor check (blocks rejected, suspended, deactivated accounts)
@@ -987,7 +1004,7 @@ service cloud.firestore {
             || (
               incoming().ownerUid == request.auth.uid
               && get(/databases/$(database)/documents/shops/$(shopId)).data.ownerUid == request.auth.uid
-              && isApprovedActiveShopData(get(/databases/$(database)/documents/shops/$(shopId)).data)
+              && isApprovedActiveShopDataForWrite(get(/databases/$(database)/documents/shops/$(shopId)).data)
             )
           );
 
@@ -1015,7 +1032,7 @@ service cloud.firestore {
             isAdmin()
             || (
               get(/databases/$(database)/documents/shops/$(shopId)).data.ownerUid == request.auth.uid
-              && isApprovedActiveShopData(get(/databases/$(database)/documents/shops/$(shopId)).data)
+              && isApprovedActiveShopDataForWrite(get(/databases/$(database)/documents/shops/$(shopId)).data)
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'type', 'subcategory', 'name', 'company', 'brand', 'model', 'barcode', 'sku', 'barcodeFormat', 'unit',
                 'variant', 'color', 'material', 'size',
@@ -1037,7 +1054,7 @@ service cloud.firestore {
             || (
               exists(/databases/$(database)/documents/shops/$(shopId))
               && get(/databases/$(database)/documents/shops/$(shopId)).data.ownerUid == request.auth.uid
-              && isApprovedActiveShopData(get(/databases/$(database)/documents/shops/$(shopId)).data)
+              && isApprovedActiveShopDataForWrite(get(/databases/$(database)/documents/shops/$(shopId)).data)
             )
           );
       }

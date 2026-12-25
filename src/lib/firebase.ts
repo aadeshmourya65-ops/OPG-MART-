@@ -1048,11 +1048,19 @@ export function formatFirestorePermissionError(
     lower.includes('missing or insufficient permissions')
   ) {
     const target = path ? ` (${op ? `${op} on ` : ''}${path})` : '';
-    const detailSuffix =
-      parsedError.toLowerCase().includes('only the owner') ||
-      parsedError.toLowerCase().includes('only the registered owner')
-        ? ` ${parsedError.replace(/^permission-denied:\s*/i, '')}`
-        : '';
+    const cleanedReason = parsedError.replace(/^permission-denied:\s*/i, '').trim();
+    const lowerReason = cleanedReason.toLowerCase();
+    const hasSpecificReason =
+      lowerReason.includes('only the owner') ||
+      lowerReason.includes('only the registered owner') ||
+      lowerReason.includes('pending admin approval') ||
+      lowerReason.includes('rejected by admin') ||
+      lowerReason.includes('suspended by admin') ||
+      lowerReason.includes('deactivated by admin') ||
+      lowerReason.includes('blocked by admin') ||
+      lowerReason.includes('shop profile') ||
+      lowerReason.includes('does not exist in firestore');
+    const detailSuffix = hasSpecificReason && cleanedReason ? ` ${cleanedReason}` : '';
     return `Database permission denied${target}.${detailSuffix || ' Please verify you are signed in with the authorized shop/account owner and try again.'}`;
   }
 
