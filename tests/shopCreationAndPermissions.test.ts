@@ -84,8 +84,8 @@ test('1. Shop create payload satisfies all Firestore Security Rules schema & own
   const uid = 'phoneAuthUid998877';
   const input = makeBaseShopInput({
     ownerUid: 'spoofed_other_uid', // Must be overridden by activeUid on create
-    verified: false, // Auto-activated to true on create (no manual approval gate)
-    kycStatus: 'pending', // Auto-activated to verified on create
+    verified: true, // Must be forced to false on create (Pending Approval until Admin approves)
+    kycStatus: 'verified', // Must be forced to pending on create
     gstNumber: 'NA', // Must normalize to 'UNREG' (>= 5 chars)
     name: 'राम ट्रेडर्स', // Non-ASCII shop name must produce valid ASCII handle
     handle: '',
@@ -95,8 +95,8 @@ test('1. Shop create payload satisfies all Firestore Security Rules schema & own
   assert.equal(safeShopId, 'shop-1796562762919');
   assert.match(safeShopId, /^[a-zA-Z0-9_\-]+$/);
   assert.equal(body.ownerUid, uid);
-  assert.equal(body.verified, true);
-  assert.equal(body.kycStatus, 'verified');
+  assert.equal(body.verified, false);
+  assert.equal(body.kycStatus, 'pending');
   assert.equal(body.accountStatus, 'active');
   assert.equal(body.gstNumber, 'UNREG');
   assert.match(String(body.handle), /^[a-zA-Z0-9_]{1,60}$/);
@@ -152,3 +152,56 @@ test('3. firestore.rules safely checks token fields for Phone Auth and enforces 
   assert.match(rules, /incoming\(\)\.ownerUid == request\.auth\.uid/);
   assert.match(rules, /existing\(\)\.ownerUid == request\.auth\.uid/);
 });
+
+test('4. match /shops/{shopId} allow update separates Owner and Verified Admin branches safely', () => {
+  const rulesPath = path.resolve(process.cwd(), 'firestore.rules');
+  const rules = fs.readFileSync(rulesPath, 'utf8');
+  const shopMatch = rules.match(/match \/shops\/\{shopId\} \{([\s\S]*?)\n      match \/materials\/\{materialId\}/);
+  assert.ok(shopMatch, 'match /shops/{shopId} block must exist');
+  const shopRules = shopMatch[1];
+
+  const updateMatch = shopRules.match(/allow update:([\s\S]*?)\n      allow delete:/);
+  assert.ok(updateMatch, 'allow update rule must exist on shops/{shopId}');
+  const updateRule = updateMatch[1];
+
+  // Common gate
+  assert.match(updateRule, /isValidId\(shopId\)/);
+  assert.match(updateRule, /isAuthenticatedUser\(\)/);
+  assert.match(updateRule, /incoming\(\)\.updatedAt == request\.time/);
+
+  // Owner branch checks ownership, validity, immutability, active status, and affectedKeys allowlist
+  assert.match(updateRule, /\('ownerUid' in existing\(\)\)\s*&&\s*existing\(\)\.ownerUid == request\.auth\.uid/);
+  assert.match(updateRule, /isValidShop\(incoming\(\)\)/);
+  assert.match(updateRule, /'id' in existing\(\) \? incoming\(\)\.id == existing\(\)\.id : incoming\(\)\.id == shopId/);
+  assert.match(updateRule, /!incoming\(\)\.diff\(existing\(\)\)\.affectedKeys\(\)\.hasAny\(\['id'\]\) \|\| !\('id' in existing\(\)\)/);
+  assert.match(updateRule, /incoming\(\)\.ownerUid == existing\(\)\.ownerUid/);
+  assert.match(updateRule, /incoming\(\)\.verified == existing\(\)\.verified/);
+  assert.match(updateRule, /!\('accountStatus' in existing\(\)\) \|\| existing\(\)\.accountStatus == 'active'/);
+
+  // Admin branch is decoupled from isValidShop(incoming()) so legacy docs can be repaired/moderated,
+  // while still locking id to shopId and strictly allowlisting affectedKeys
+  assert.match(updateRule, /isAdmin\(\)/);
+  assert.match(updateRule, /!incoming\(\)\.diff\(existing\(\)\)\.affectedKeys\(\)\.hasAny\(\['id'\]\) \|\| incoming\(\)\.id == shopId/);
+  assert.match(updateRule, /!incoming\(\)\.diff\(existing\(\)\)\.affectedKeys\(\)\.hasAny\(\['ownerUid'\]\) \|\| isValidId\(incoming\(\)\.ownerUid\)/);
+  assert.match(updateRule, /!incoming\(\)\.diff\(existing\(\)\)\.affectedKeys\(\)\.hasAny\(\['verified'\]\) \|\| incoming\(\)\.verified is bool/);
+  assert.match(updateRule, /!incoming\(\)\.diff\(existing\(\)\)\.affectedKeys\(\)\.hasAny\(\['kycStatus'\]\) \|\| incoming\(\)\.kycStatus in \['verified', 'pending', 'rejected'\]/);
+  assert.match(updateRule, /!incoming\(\)\.diff\(existing\(\)\)\.affectedKeys\(\)\.hasAny\(\['accountStatus'\]\) \|\| incoming\(\)\.accountStatus in \['active', 'deactivated', 'suspended'\]/);
+  assert.match(updateRule, /!incoming\(\)\.diff\(existing\(\)\)\.affectedKeys\(\)\.hasAny\(\['adminNote'\]\)/);
+  assert.match(updateRule, /!incoming\(\)\.diff\(existing\(\)\)\.affectedKeys\(\)\.hasAny\(\['inStock'\]\) \|\| incoming\(\)\.inStock is bool/);
+
+  // Ensure isValidShop is NOT placed before the Owner/Admin disjunction
+  const ownerBranchIdx = updateRule.indexOf("('ownerUid' in existing())");
+  const isValidShopIdx = updateRule.indexOf('isValidShop(incoming())');
+  assert.ok(ownerBranchIdx > 0 && isValidShopIdx > ownerBranchIdx, 'isValidShop must live inside the Owner branch only');
+
+  // Verify adminUpdateShopModeration, adminToggleShopKyc, updateShopCategory, and saveShop backfill legacy id/createdAt
+  const adminSvc = fs.readFileSync(path.resolve(process.cwd(), 'src/services/adminFirestoreService.ts'), 'utf8');
+  assert.match(adminSvc, /import \{ isFirestoreTimestampLike \} from '\.\/firestoreService'/);
+  assert.match(adminSvc, /if \(!existingData\.id\)\s*\{\s*updateBody\.id = safeShopId;/);
+  assert.match(adminSvc, /if \(!isFirestoreTimestampLike\(existingData\.createdAt\)\)\s*\{\s*updateBody\.createdAt = serverTimestamp\(\);/);
+
+  const fsSvc = fs.readFileSync(path.resolve(process.cwd(), 'src/services/firestoreService.ts'), 'utf8');
+  const idBackfills = fsSvc.match(/if \(!existingData\.id\)\s*\{\s*updateBody\.id = safeShopId;/g) || [];
+  assert.ok(idBackfills.length >= 3, 'saveShop, adminToggleShopKyc, and updateShopCategory should backfill missing id');
+});
+

@@ -18,6 +18,7 @@ import {
   resolveApiUrl,
 } from '../src/utils/apiClient';
 import type { MaterialItem, Shop } from '../src/types/opm';
+import { stripUndefinedFields } from '../server/apiApp';
 
 function makeShop(overrides: Partial<Shop>): Shop {
   return {
@@ -342,4 +343,27 @@ test('Every frontend /api endpoint matches a registered route in server/apiApp.t
   assert.match(serverSource, /isAllowedCorsOrigin/);
   assert.match(serverSource, /behindContainerNginx/);
   assert.doesNotMatch(serverSource, /await\s+\w+\.json\(\)/, 'Raw unguarded upstream .json() calls must not exist in server.ts');
+});
+
+test('stripUndefinedFields removes undefined Firestore fields (e.g. orderType) and notificationLogs write is guarded', () => {
+  const cleaned = stripUndefinedFields({
+    id: 'nlog_1',
+    recipientUid: 'uid-1',
+    orderId: undefined,
+    orderType: undefined,
+    productPrice: 0,
+    hasImage: false,
+    errorSummary: undefined,
+  });
+
+  assert.equal('orderId' in cleaned, false);
+  assert.equal('orderType' in cleaned, false);
+  assert.equal('errorSummary' in cleaned, false);
+  assert.equal(cleaned.id, 'nlog_1');
+  assert.equal(cleaned.productPrice, 0);
+  assert.equal(cleaned.hasImage, false);
+
+  const apiAppSrc = fs.readFileSync(path.resolve(process.cwd(), 'server/apiApp.ts'), 'utf-8');
+  assert.match(apiAppSrc, /ignoreUndefinedProperties:\s*true/);
+  assert.match(apiAppSrc, /const fullEntry = stripUndefinedFields<NotificationDeliveryLogEntry>/);
 });

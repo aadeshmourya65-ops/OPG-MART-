@@ -294,6 +294,11 @@ function getFirebaseAdminFirestore(): ReturnType<typeof getFirestore> | null {
     cachedAdminFirestore = firebaseConfig.firestoreDatabaseId
       ? getFirestore(appInstance, firebaseConfig.firestoreDatabaseId)
       : getFirestore(appInstance);
+    try {
+      cachedAdminFirestore.settings({ ignoreUndefinedProperties: true });
+    } catch {
+      // Ignore if Firestore settings were already locked in an earlier warm invocation
+    }
     return cachedAdminFirestore;
   } catch (err) {
     console.error(
@@ -373,24 +378,38 @@ interface NotificationDeliveryLogEntry {
 
 const notificationDeliveryLogs: NotificationDeliveryLogEntry[] = [];
 
+export function stripUndefinedFields<T extends Record<string, unknown>>(obj: T): Partial<T> {
+  const cleaned: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(obj)) {
+    if (value !== undefined) {
+      cleaned[key] = value;
+    }
+  }
+  return cleaned as Partial<T>;
+}
+
 function recordNotificationDeliveryLog(entry: Omit<NotificationDeliveryLogEntry, 'id' | 'timestamp' | 'runtime'>) {
-  const fullEntry: NotificationDeliveryLogEntry = {
+  const fullEntry = stripUndefinedFields<NotificationDeliveryLogEntry>({
     id: `nlog_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
     timestamp: new Date().toISOString(),
     runtime: detectServerRuntimeKind(),
     ...entry,
-  };
+  }) as NotificationDeliveryLogEntry;
   notificationDeliveryLogs.unshift(fullEntry);
   if (notificationDeliveryLogs.length > 200) {
     notificationDeliveryLogs.length = 200;
   }
   const adminDb = getFirebaseAdminFirestore();
   if (adminDb) {
-    void adminDb
-      .collection('notificationLogs')
-      .doc(fullEntry.id)
-      .set(fullEntry)
-      .catch(() => undefined);
+    try {
+      void adminDb
+        .collection('notificationLogs')
+        .doc(fullEntry.id)
+        .set(fullEntry)
+        .catch(() => undefined);
+    } catch {
+      // Never fail push notification HTTP responses due to auxiliary delivery-log writes
+    }
   }
 }
 
@@ -2307,13 +2326,16 @@ export function createApiApp(): express.Express {
           if (typeof userData.shopId === 'string' && userData.shopId.trim()) {
             const shopSnap = await adminDb.collection('shops').doc(userData.shopId.trim()).get();
             const shopData = shopSnap.exists ? (shopSnap.data() || {}) : {};
+            const shopKyc = String(shopData.kycStatus ?? '').trim().toLowerCase();
+            const shopAcc = String(shopData.accountStatus ?? '').trim().toLowerCase();
+            const shopVerified = shopData.verified === true || shopKyc === 'verified';
             const isApproved =
               shopData.ownerUid === req.uid &&
-              (shopData.verified === true || shopData.kycStatus === 'verified') &&
-              shopData.kycStatus !== 'rejected' &&
-              shopData.inStock !== false &&
-              shopData.accountStatus !== 'suspended' &&
-              shopData.accountStatus !== 'deactivated';
+              shopVerified &&
+              shopKyc !== 'rejected' &&
+              shopAcc !== 'suspended' &&
+              shopAcc !== 'deactivated' &&
+              shopAcc !== 'blocked';
             approvedRetailer = Boolean(isApproved);
           }
           if (typeof userData.distributorId === 'string' && userData.distributorId.trim()) {
@@ -2322,13 +2344,14 @@ export function createApiApp(): express.Express {
               .doc(userData.distributorId.trim())
               .get();
             const distData = distSnap.exists ? (distSnap.data() || {}) : {};
+            const distKyc = String(distData.kycStatus ?? '').trim().toLowerCase();
+            const distAcc = String(distData.accountStatus ?? '').trim().toLowerCase();
             const isApproved =
               distData.ownerUid === req.uid &&
-              (distData.verified === true || distData.kycStatus === 'verified') &&
-              distData.kycStatus !== 'rejected' &&
-              distData.active !== false &&
-              distData.accountStatus !== 'suspended' &&
-              distData.accountStatus !== 'deactivated';
+              distKyc !== 'rejected' &&
+              distAcc !== 'suspended' &&
+              distAcc !== 'deactivated' &&
+              distAcc !== 'blocked';
             approvedDistributor = Boolean(isApproved);
           }
           source = 'firebase-admin-verified';

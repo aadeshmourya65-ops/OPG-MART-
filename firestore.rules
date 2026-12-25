@@ -56,6 +56,20 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['retailer', 'distributor', 'admin'];
     }
 
+    // Approved & active shop check (reused across discovery, materials, barcodeLinks, wholesaleOrders)
+    function isApprovedActiveShopData(shop) {
+      return (('kycStatus' in shop && shop.kycStatus == 'verified')
+          || ('verified' in shop && shop.verified == true))
+        && (!('kycStatus' in shop) || shop.kycStatus != 'rejected')
+        && (!('accountStatus' in shop) || shop.accountStatus == 'active');
+    }
+
+    // Non-restricted distributor check (blocks rejected, suspended, deactivated accounts)
+    function isDistributorNotRestrictedData(dist) {
+      return (!('kycStatus' in dist) || dist.kycStatus != 'rejected')
+        && (!('accountStatus' in dist) || dist.accountStatus == 'active');
+    }
+
     function isNonEmptyString(val, minLen, maxLen) {
       return val is string && val.size() >= minLen && val.size() <= maxLen;
     }
@@ -838,26 +852,16 @@ service cloud.firestore {
       allow list: if isBootstrappedAdmin();
     }
 
-    // Shops (Only Approved & Active retailer storefronts discoverable publicly; rejected/suspended/deactivated restricted to Owner/Admin)
+    // Shops (Only Approved & Active retailer storefronts discoverable publicly; pending/rejected/suspended/deactivated restricted to Owner/Admin)
     match /shops/{shopId} {
       allow get: if isValidId(shopId) && isSignedIn() && (
         existing().ownerUid == request.auth.uid
-        || (
-          (('kycStatus' in existing() && existing().kycStatus == 'verified')
-            || ('verified' in existing() && existing().verified == true))
-          && (!('kycStatus' in existing()) || existing().kycStatus != 'rejected')
-          && (!('accountStatus' in existing()) || existing().accountStatus == 'active')
-        )
+        || isApprovedActiveShopData(existing())
         || isAdmin()
       );
       allow list: if isSignedIn() && (
         resource.data.ownerUid == request.auth.uid
-        || (
-          (('kycStatus' in resource.data && resource.data.kycStatus == 'verified')
-            || ('verified' in resource.data && resource.data.verified == true))
-          && (!('kycStatus' in resource.data) || resource.data.kycStatus != 'rejected')
-          && (!('accountStatus' in resource.data) || resource.data.accountStatus == 'active')
-        )
+        || isApprovedActiveShopData(resource.data)
         || isBootstrappedAdmin()
       );
 
@@ -870,8 +874,8 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           (
-            incoming().verified == true
-            && incoming().kycStatus == 'verified'
+            incoming().verified == false
+            && incoming().kycStatus == 'pending'
             && (!('accountStatus' in incoming()) || incoming().accountStatus == 'active')
             && !('adminNote' in incoming())
           )
@@ -880,17 +884,19 @@ service cloud.firestore {
 
       allow update: if isValidId(shopId)
         && isAuthenticatedUser()
-        && isValidShop(incoming())
-        && incoming().id == existing().id
-        && incoming().ownerUid == existing().ownerUid
-        && (
-          ('createdAt' in existing() && existing().createdAt is timestamp && incoming().createdAt == existing().createdAt)
-          || ((!('createdAt' in existing()) || !(existing().createdAt is timestamp)) && incoming().createdAt == request.time)
-        )
         && incoming().updatedAt == request.time
         && (
           (
-            existing().ownerUid == request.auth.uid
+            ('ownerUid' in existing())
+            && existing().ownerUid == request.auth.uid
+            && isValidShop(incoming())
+            && ('id' in existing() ? incoming().id == existing().id : incoming().id == shopId)
+            && (!incoming().diff(existing()).affectedKeys().hasAny(['id']) || !('id' in existing()))
+            && incoming().ownerUid == existing().ownerUid
+            && (
+              ('createdAt' in existing() && existing().createdAt is timestamp && incoming().createdAt == existing().createdAt)
+              || ((!('createdAt' in existing()) || !(existing().createdAt is timestamp)) && incoming().createdAt == request.time)
+            )
             && incoming().verified == existing().verified
             && (
               ('kycStatus' in existing() && incoming().kycStatus == existing().kycStatus)
@@ -900,7 +906,7 @@ service cloud.firestore {
             && (!('rating' in existing()) || incoming().rating == existing().rating)
             && (!('reviewCount' in existing()) || incoming().reviewCount == existing().reviewCount)
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'name', 'handle', 'ownerName', 'shopType', 'ownerPhoto', 'shopPhoto', 'bio',
+              'id', 'name', 'handle', 'ownerName', 'shopType', 'ownerPhoto', 'shopPhoto', 'bio',
               'lat', 'lng', 'address', 'villageLocality', 'town', 'city', 'tehsil',
               'district', 'state', 'pincode', 'country', 'locationSource', 'gstNumber',
               'panNumber', 'upiId', 'contact', 'inStock', 'coverageAreaKm',
@@ -911,26 +917,59 @@ service cloud.firestore {
               'returnCharge', 'kycStatus', 'createdAt', 'updatedAt'
             ])
           )
-          || isAdmin()
+          || (
+            isAdmin()
+            && (!incoming().diff(existing()).affectedKeys().hasAny(['id']) || incoming().id == shopId)
+            && (!incoming().diff(existing()).affectedKeys().hasAny(['ownerUid']) || isValidId(incoming().ownerUid))
+            && (!incoming().diff(existing()).affectedKeys().hasAny(['verified']) || incoming().verified is bool)
+            && (!incoming().diff(existing()).affectedKeys().hasAny(['kycStatus']) || incoming().kycStatus in ['verified', 'pending', 'rejected'])
+            && (!incoming().diff(existing()).affectedKeys().hasAny(['accountStatus']) || incoming().accountStatus in ['active', 'deactivated', 'suspended'])
+            && (!incoming().diff(existing()).affectedKeys().hasAny(['adminNote']) || (incoming().adminNote is string && incoming().adminNote.size() <= 300))
+            && (!incoming().diff(existing()).affectedKeys().hasAny(['inStock']) || incoming().inStock is bool)
+            && (!incoming().diff(existing()).affectedKeys().hasAny(['shopType']) || (incoming().shopType is string && incoming().shopType.size() <= 100))
+            && (!incoming().diff(existing()).affectedKeys().hasAny(['createdAt']) || ((!('createdAt' in existing()) || !(existing().createdAt is timestamp)) && incoming().createdAt == request.time))
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'id', 'ownerUid', 'name', 'handle', 'ownerName', 'shopType', 'ownerPhoto', 'shopPhoto', 'bio',
+              'verified', 'kycStatus', 'accountStatus', 'adminNote', 'rating', 'reviewCount', 'lat', 'lng',
+              'address', 'villageLocality', 'town', 'city', 'tehsil', 'district', 'state', 'pincode', 'country',
+              'locationSource', 'gstNumber', 'panNumber', 'upiId',
+              'contact', 'inStock', 'coverageAreaKm', 'deliveryBaseFee', 'deliveryBaseKm',
+              'deliveryExtraPerKm', 'fare5Km', 'fare10Km', 'fare15Km', 'rentalEnabled',
+              'minCharge', 'maxCharge', 'loadingChargeEnabled', 'loadingCharge',
+              'unloadingChargeEnabled', 'unloadingCharge', 'returnChargeEnabled',
+              'returnCharge', 'createdAt', 'updatedAt'
+            ])
+          )
         );
 
       allow delete: if isValidId(shopId) && isAdmin();
 
-      // Pillar 1: Master Gate on Materials subcollection
+      // Pillar 1: Master Gate on Materials subcollection (only Approved & Active shop owners or Admin may publish/edit/delete)
       match /materials/{materialId} {
         allow get: if isValidId(shopId) && isValidId(materialId) && isSignedIn() && (
           isAdmin()
           || (exists(/databases/$(database)/documents/shops/$(shopId)) && get(/databases/$(database)/documents/shops/$(shopId)).data.ownerUid == request.auth.uid)
-          || (resource != null && (existing().listed == true || existing().ownerUid == request.auth.uid))
+          || (resource != null && existing().ownerUid == request.auth.uid)
+          || (
+            resource != null
+            && existing().listed == true
+            && exists(/databases/$(database)/documents/shops/$(shopId))
+            && isApprovedActiveShopData(get(/databases/$(database)/documents/shops/$(shopId)).data)
+          )
         );
         allow list: if isSignedIn() && (
-          resource.data.listed == true
-          || resource.data.ownerUid == request.auth.uid
+          resource.data.ownerUid == request.auth.uid
           || isBootstrappedAdmin()
           || (
             isValidId(shopId)
             && exists(/databases/$(database)/documents/shops/$(shopId))
             && get(/databases/$(database)/documents/shops/$(shopId)).data.ownerUid == request.auth.uid
+          )
+          || (
+            isValidId(shopId)
+            && resource.data.listed == true
+            && exists(/databases/$(database)/documents/shops/$(shopId))
+            && isApprovedActiveShopData(get(/databases/$(database)/documents/shops/$(shopId)).data)
           )
         );
 
@@ -948,6 +987,7 @@ service cloud.firestore {
             || (
               incoming().ownerUid == request.auth.uid
               && get(/databases/$(database)/documents/shops/$(shopId)).data.ownerUid == request.auth.uid
+              && isApprovedActiveShopData(get(/databases/$(database)/documents/shops/$(shopId)).data)
             )
           );
 
@@ -975,6 +1015,7 @@ service cloud.firestore {
             isAdmin()
             || (
               get(/databases/$(database)/documents/shops/$(shopId)).data.ownerUid == request.auth.uid
+              && isApprovedActiveShopData(get(/databases/$(database)/documents/shops/$(shopId)).data)
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'type', 'subcategory', 'name', 'company', 'brand', 'model', 'barcode', 'sku', 'barcodeFormat', 'unit',
                 'variant', 'color', 'material', 'size',
@@ -996,6 +1037,7 @@ service cloud.firestore {
             || (
               exists(/databases/$(database)/documents/shops/$(shopId))
               && get(/databases/$(database)/documents/shops/$(shopId)).data.ownerUid == request.auth.uid
+              && isApprovedActiveShopData(get(/databases/$(database)/documents/shops/$(shopId)).data)
             )
           );
       }
@@ -1163,6 +1205,7 @@ service cloud.firestore {
             || (
               incoming().ownerUid == request.auth.uid
               && get(/databases/$(database)/documents/distributors/$(distributorId)).data.ownerUid == request.auth.uid
+              && isDistributorNotRestrictedData(get(/databases/$(database)/documents/distributors/$(distributorId)).data)
             )
           );
 
@@ -1181,7 +1224,9 @@ service cloud.firestore {
           && (
             isAdmin()
             || (
-              get(/databases/$(database)/documents/distributors/$(distributorId)).data.ownerUid == request.auth.uid
+              exists(/databases/$(database)/documents/distributors/$(distributorId))
+              && get(/databases/$(database)/documents/distributors/$(distributorId)).data.ownerUid == request.auth.uid
+              && isDistributorNotRestrictedData(get(/databases/$(database)/documents/distributors/$(distributorId)).data)
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'categoryId', 'categoryLabel', 'name', 'brand', 'barcode', 'sku', 'barcodeFormat', 'unit', 'minOrderQty',
                 'wholesalePrice', 'basePrice', 'gstAmount', 'finalPrice',
@@ -1198,7 +1243,11 @@ service cloud.firestore {
           && isAuthenticatedUser()
           && (
             isAdmin()
-            || get(/databases/$(database)/documents/distributors/$(distributorId)).data.ownerUid == request.auth.uid
+            || (
+              exists(/databases/$(database)/documents/distributors/$(distributorId))
+              && get(/databases/$(database)/documents/distributors/$(distributorId)).data.ownerUid == request.auth.uid
+              && isDistributorNotRestrictedData(get(/databases/$(database)/documents/distributors/$(distributorId)).data)
+            )
           );
       }
     }
@@ -1228,10 +1277,7 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/distributors/$(incoming().distributorId)).data.ownerUid == incoming().distributorOwnerUid
         && exists(/databases/$(database)/documents/shops/$(incoming().shopId))
         && get(/databases/$(database)/documents/shops/$(incoming().shopId)).data.ownerUid == request.auth.uid
-        && (!('kycStatus' in get(/databases/$(database)/documents/shops/$(incoming().shopId)).data)
-          || get(/databases/$(database)/documents/shops/$(incoming().shopId)).data.kycStatus != 'rejected')
-        && (!('accountStatus' in get(/databases/$(database)/documents/shops/$(incoming().shopId)).data)
-          || get(/databases/$(database)/documents/shops/$(incoming().shopId)).data.accountStatus == 'active');
+        && isApprovedActiveShopData(get(/databases/$(database)/documents/shops/$(incoming().shopId)).data);
 
       allow update: if isValidId(orderId)
         && isAuthenticatedUser()
@@ -1541,6 +1587,7 @@ service cloud.firestore {
           || (
             incoming().ownerUid == request.auth.uid
             && get(/databases/$(database)/documents/shops/$(incoming().shopId)).data.ownerUid == request.auth.uid
+            && isApprovedActiveShopData(get(/databases/$(database)/documents/shops/$(incoming().shopId)).data)
           )
         );
 
@@ -1559,7 +1606,9 @@ service cloud.firestore {
         && (
           isAdmin()
           || (
-            get(/databases/$(database)/documents/shops/$(existing().shopId)).data.ownerUid == request.auth.uid
+            exists(/databases/$(database)/documents/shops/$(existing().shopId))
+            && get(/databases/$(database)/documents/shops/$(existing().shopId)).data.ownerUid == request.auth.uid
+            && isApprovedActiveShopData(get(/databases/$(database)/documents/shops/$(existing().shopId)).data)
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'shopName', 'productName', 'brand', 'category', 'unit',
               'barcode', 'barcodeNormalized', 'sku', 'skuNormalized',
@@ -1573,6 +1622,7 @@ service cloud.firestore {
         || (
           exists(/databases/$(database)/documents/shops/$(existing().shopId))
           && get(/databases/$(database)/documents/shops/$(existing().shopId)).data.ownerUid == request.auth.uid
+          && isApprovedActiveShopData(get(/databases/$(database)/documents/shops/$(existing().shopId)).data)
         )
       );
     }

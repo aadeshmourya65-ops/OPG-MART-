@@ -6,6 +6,7 @@ import {
   getDoc,
   getDocFromServer,
   getDocs,
+  getDocsFromServer,
   limit,
   query,
   Query,
@@ -43,6 +44,13 @@ import {
   sanitizePushImageUrl,
 } from '../utils/fcmHelpers';
 import { normalizeBarcodeOrSku } from '../utils/barcodeFormats';
+import {
+  getBusinessRestrictionInfo,
+  isApprovedOwnerShop,
+  normalizeBusinessAccountStatus,
+  normalizeBusinessKycStatus,
+  pickPreferredOwnedShop,
+} from '../utils/businessRoleGuards';
 import {
   AppNotification,
   BarcodeLinkRecord,
@@ -980,8 +988,8 @@ export function buildShopWritePayload(
     ownerName,
     shopType: cleanString(shop.shopType || 'Building Material', 100),
     bio: cleanString(shop.bio || '', 300),
-    verified: isNew ? true : Boolean(shop.verified),
-    kycStatus: isNew ? 'verified' : shop.kycStatus,
+    verified: isNew ? false : Boolean(shop.verified),
+    kycStatus: isNew ? 'pending' : shop.kycStatus,
     ...(isNew ? { accountStatus: 'active' } : {}),
     rating: safeNum(shop.rating, 0, 0, 5),
     reviewCount: safeNum(shop.reviewCount, 0, 0),
@@ -1122,6 +1130,9 @@ export async function saveShop(
               throw permErr;
             }
             beforeShopUpdatedAtMicros = getFirestoreTimestampMicros(existingData.updatedAt);
+            if (!existingData.id) {
+              updateBody.id = safeShopId;
+            }
             if (!isFirestoreTimestampLike(existingData.createdAt)) {
               updateBody.createdAt = serverTimestamp();
             } else {
@@ -1152,7 +1163,204 @@ export async function saveShop(
       }
     );
   } catch (err) {
+    if (isFirestorePermissionDeniedError(err)) {
+      let existingMeta: Record<string, unknown> = { exists: null };
+      try {
+        const freshSnap = await getDocFromServer(doc(db, 'shops', fallbackId));
+        const d = freshSnap.exists() ? (freshSnap.data() || {}) : {};
+        existingMeta = {
+          exists: freshSnap.exists(),
+          docIdField: d.id ?? null,
+          ownerUid: d.ownerUid ?? null,
+          ownerUidMatches: d.ownerUid === auth.currentUser?.uid,
+          hasCreatedAt: 'createdAt' in d,
+          createdAtIsTimestamp: isFirestoreTimestampLike(d.createdAt),
+          kycStatus: d.kycStatus ?? null,
+          verified: d.verified ?? null,
+          accountStatus: d.accountStatus ?? null,
+        };
+      } catch {
+        existingMeta = { exists: 'unreadable' };
+      }
+      console.warn('[OPM Shop Save Permission Diagnostic]', {
+        path,
+        isNew,
+        currentUid: auth.currentUser?.uid ?? null,
+        emailVerified: auth.currentUser?.emailVerified ?? null,
+        isBootstrappedAdmin: isCurrentUserBootstrappedAdmin(),
+        existingMeta,
+      });
+    }
     handleFirestoreError(err, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+  }
+}
+
+/**
+ * Atomically creates a new Pending Approval retailer shop AND links/creates
+ * the owner's users/{uid} profile in a single Firestore writeBatch.
+ * Prevents orphaned shop documents and missing user profiles during registration.
+ */
+export async function registerRetailerShopAndProfile(
+  uid: string,
+  shop: Omit<Shop, 'materials' | 'distanceKm' | 'mapCoords'>,
+  userProfilePayload: Parameters<typeof saveUserProfile>[1]
+): Promise<Shop> {
+  const safeUid = cleanId(uid);
+  const currentUser = auth.currentUser;
+  if (!currentUser || currentUser.isAnonymous || currentUser.uid !== safeUid) {
+    throw new Error('Authentication required: signed-in user must match retailer owner UID.');
+  }
+
+  // Prevent duplicate shop registration if this UID already owns a shop on the server
+  const existingOwned = await getShopByOwnerUid(safeUid, { forceRefresh: true }).catch(() => null);
+  if (existingOwned?.id) {
+    await saveUserProfile(safeUid, {
+      ...userProfilePayload,
+      role: 'retailer',
+      shopId: existingOwned.id,
+    });
+    return existingOwned;
+  }
+
+  const isAdmin = isCurrentUserBootstrappedAdmin();
+  const { safeShopId, body: shopBody } = buildShopWritePayload(
+    {
+      ...shop,
+      ownerUid: safeUid,
+      verified: isAdmin ? Boolean(shop.verified) : false,
+      kycStatus: isAdmin ? shop.kycStatus || 'verified' : 'pending',
+      accountStatus: 'active',
+    },
+    safeUid,
+    true
+  );
+  // Enforce Pending Approval strictly for non-Admin registrations
+  if (!isAdmin) {
+    shopBody.verified = false;
+    shopBody.kycStatus = 'pending';
+    shopBody.accountStatus = 'active';
+  }
+  shopBody.createdAt = serverTimestamp();
+
+  const rawLat = Number(userProfilePayload.lat);
+  const rawLng = Number(userProfilePayload.lng);
+  const hasValidCoords =
+    Number.isFinite(rawLat) &&
+    Number.isFinite(rawLng) &&
+    Math.abs(rawLat) <= 90 &&
+    Math.abs(rawLng) <= 180 &&
+    (Math.abs(rawLat) > 0.0005 || Math.abs(rawLng) > 0.0005);
+  const safeLat = hasValidCoords ? rawLat : Number(shopBody.lat) || 0;
+  const safeLng = hasValidCoords ? rawLng : Number(shopBody.lng) || 0;
+
+  const shopRef = doc(db, 'shops', safeShopId);
+  const userRef = doc(db, 'users', safeUid);
+
+  try {
+    await executeFirestoreWithRetry(
+      async () => {
+        const existingUserSnap = await getDocFromServer(userRef).catch(() => getDoc(userRef));
+        const batch = writeBatch(db);
+        batch.set(shopRef, shopBody);
+
+        if (existingUserSnap.exists()) {
+          const existingData = existingUserSnap.data() || {};
+          const updatePatch = buildUserProfileUpdatePatch(
+            safeUid,
+            {
+              ...userProfilePayload,
+              role: 'retailer',
+              shopId: safeShopId,
+            },
+            existingData,
+            { safeLat, safeLng, hasValidCoords: true }
+          );
+          batch.update(userRef, updatePatch);
+        } else {
+          const createUserDoc: Record<string, unknown> = {
+            uid: safeUid,
+            role: 'retailer',
+            fullName: cleanString(userProfilePayload.fullName, 100) || 'OPM MART Retailer',
+            mobile: cleanString(userProfilePayload.mobile, 24),
+            email: cleanString(userProfilePayload.email, 120),
+            gender: cleanString(userProfilePayload.gender || 'Male', 20),
+            dob: cleanString(userProfilePayload.dob || '', 20),
+            address: cleanString(userProfilePayload.address || '', 250),
+            state: cleanString(userProfilePayload.state || '', 80),
+            district: cleanString(userProfilePayload.district || '', 80),
+            tehsil: cleanString(userProfilePayload.tehsil || '', 80),
+            block: cleanString(userProfilePayload.block || '', 80),
+            city: cleanString(userProfilePayload.city || '', 80),
+            pincode: cleanString(userProfilePayload.pincode || '', 12),
+            fatherName: cleanString(userProfilePayload.fatherName || '', 100),
+            bankAccount: cleanString(userProfilePayload.bankAccount || '', 32),
+            ifscCode: cleanString(userProfilePayload.ifscCode || '', 20),
+            upiId: cleanString(userProfilePayload.upiId || '', 80),
+            panNumber: cleanString(userProfilePayload.panNumber || '', 20).toUpperCase(),
+            lat: safeLat,
+            lng: safeLng,
+            locationConfirmed: Boolean(userProfilePayload.locationConfirmed && hasValidCoords),
+            shopId: safeShopId,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          };
+          if (userProfilePayload.villageLocality) {
+            createUserDoc.villageLocality = cleanString(userProfilePayload.villageLocality, 80);
+          }
+          if (userProfilePayload.town) {
+            createUserDoc.town = cleanString(userProfilePayload.town, 80);
+          }
+          if (userProfilePayload.country) {
+            createUserDoc.country = cleanString(userProfilePayload.country, 60);
+          }
+          if (
+            userProfilePayload.locationSource &&
+            VALID_LOCATION_SOURCES.has(userProfilePayload.locationSource)
+          ) {
+            createUserDoc.locationSource = userProfilePayload.locationSource;
+          }
+          if (userProfilePayload.photoUrl !== undefined) {
+            createUserDoc.photoUrl = cleanString(userProfilePayload.photoUrl, 65000);
+          }
+          if (isSupportedLanguage(userProfilePayload.preferredLanguage)) {
+            createUserDoc.preferredLanguage = userProfilePayload.preferredLanguage;
+          }
+          batch.set(userRef, createUserDoc);
+        }
+
+        await batch.commit();
+        profileMetaCache.set(safeUid, { exists: true, hasUid: true, hasCreatedAt: true });
+      },
+      {
+        operationKey: `registerRetailerBatch:${safeUid}:${safeShopId}`,
+        requireAuth: true,
+        confirmServerWrite: true,
+        maxRetries: 2,
+        timeoutMs: 24000,
+        confirmTimeoutMs: 26000,
+        verifyServerWritten: async () => {
+          const [sSnap, uSnap] = await Promise.all([
+            getDocFromServer(shopRef),
+            getDocFromServer(userRef),
+          ]);
+          return sSnap.exists() && uSnap.exists() && uSnap.data()?.shopId === safeShopId;
+        },
+      }
+    );
+
+    return {
+      ...shop,
+      id: safeShopId,
+      ownerUid: safeUid,
+      verified: isAdmin ? Boolean(shop.verified) : false,
+      kycStatus: isAdmin ? shop.kycStatus || 'verified' : 'pending',
+      accountStatus: 'active',
+      distanceKm: 0,
+      mapCoords: { x: 50, y: 50 },
+      materials: [],
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `shops/${safeShopId}`);
   }
 }
 
@@ -1161,17 +1369,29 @@ export async function adminToggleShopKyc(
   verified: boolean,
   kycStatus?: Shop['kycStatus']
 ) {
-  const path = `shops/${shopId}`;
+  const safeShopId = cleanId(shopId);
+  const path = `shops/${safeShopId}`;
   try {
+    const shopRef = doc(db, 'shops', safeShopId);
+    const updateBody: Record<string, unknown> = {
+      verified,
+      kycStatus: kycStatus ?? (verified ? 'verified' : 'pending'),
+      updatedAt: serverTimestamp(),
+    };
+    const existingSnap = await getDocFromServer(shopRef).catch(() => getDoc(shopRef)).catch(() => null);
+    if (existingSnap?.exists()) {
+      const existingData = existingSnap.data() || {};
+      if (!existingData.id) {
+        updateBody.id = safeShopId;
+      }
+      if (!isFirestoreTimestampLike(existingData.createdAt)) {
+        updateBody.createdAt = serverTimestamp();
+      }
+    }
     await executeFirestoreWithRetry(
-      () =>
-        updateDoc(doc(db, 'shops', shopId), {
-          verified,
-          kycStatus: kycStatus ?? (verified ? 'verified' : 'pending'),
-          updatedAt: serverTimestamp(),
-        }),
+      () => updateDoc(shopRef, updateBody),
       {
-        operationKey: `adminToggleShopKyc:${shopId}`,
+        operationKey: `adminToggleShopKyc:${safeShopId}`,
         requireAuth: true,
         confirmServerWrite: true,
         maxRetries: 3,
@@ -1204,12 +1424,26 @@ export async function updateShopCategory(shopId: string, shopType: string) {
     if (!cleaned) {
       throw new Error('Shop category cannot be empty.');
     }
+    const shopRef = doc(db, 'shops', safeShopId);
+    const updateBody: Record<string, unknown> = {
+      shopType: cleaned,
+      updatedAt: serverTimestamp(),
+    };
+    const existingSnap = await getDocFromServer(shopRef).catch(() => getDoc(shopRef)).catch(() => null);
+    if (existingSnap?.exists()) {
+      const existingData = existingSnap.data() || {};
+      if (!existingData.id) {
+        updateBody.id = safeShopId;
+      }
+      if (!isFirestoreTimestampLike(existingData.createdAt)) {
+        updateBody.createdAt = serverTimestamp();
+      }
+      if (!existingData.kycStatus) {
+        updateBody.kycStatus = existingData.verified === true ? 'verified' : 'pending';
+      }
+    }
     await executeFirestoreWithRetry(
-      () =>
-        updateDoc(doc(db, 'shops', safeShopId), {
-          shopType: cleaned,
-          updatedAt: serverTimestamp(),
-        }),
+      () => updateDoc(shopRef, updateBody),
       {
         operationKey: `updateShopCategory:${safeShopId}`,
         requireAuth: true,
@@ -2212,7 +2446,8 @@ async function verifyAuthorizedShopOwnerForMaterialWrite(
       `Shop "${safeShopId}" does not exist in Firestore. Please complete shop registration first.`
     );
   }
-  const shopOwnerUid = String(shopSnap.data()?.ownerUid || '').trim();
+  const shopData = shopSnap.data() || {};
+  const shopOwnerUid = String(shopData.ownerUid || '').trim();
   let isAdmin = isCurrentUserBootstrappedAdmin();
   if (!isAdmin && shopOwnerUid !== currentUid) {
     try {
@@ -2226,6 +2461,28 @@ async function verifyAuthorizedShopOwnerForMaterialWrite(
     throw new Error(
       `permission-denied: Only the owner of shop "${safeShopId}" (ownerUid=${shopOwnerUid || 'missing'}) can add or edit materials in this shop (signed in as ${currentUid}).`
     );
+  }
+  if (!isAdmin) {
+    const normalizedShopStatus: Partial<Shop> = {
+      id: safeShopId,
+      verified: Boolean(shopData.verified),
+      kycStatus: normalizeBusinessKycStatus(shopData.kycStatus, Boolean(shopData.verified)),
+      accountStatus: normalizeBusinessAccountStatus(shopData.accountStatus),
+      adminNote: shopData.adminNote ? String(shopData.adminNote) : undefined,
+    };
+    if (!isApprovedOwnerShop(normalizedShopStatus)) {
+      const info = getBusinessRestrictionInfo(
+        {
+          id: safeShopId,
+          verified: normalizedShopStatus.verified,
+          kycStatus: normalizedShopStatus.kycStatus,
+          accountStatus: String(shopData.accountStatus ?? ''),
+          adminNote: normalizedShopStatus.adminNote,
+        },
+        'retailer'
+      );
+      throw new Error(`permission-denied: ${info.messageEn}`);
+    }
   }
   return { shopOwnerUid, isAdmin, shopSource };
 }
@@ -2917,12 +3174,9 @@ function mapShopDoc(d: { id: string; data: () => Record<string, unknown> }): Sho
     shopPhoto: data.shopPhoto ? String(data.shopPhoto) : undefined,
     bio: data.bio ? String(data.bio) : undefined,
     verified: Boolean(data.verified),
-    kycStatus:
-      (data.kycStatus as Shop['kycStatus']) ||
-      (data.verified ? 'verified' : 'pending'),
-    accountStatus:
-      (data.accountStatus as Shop['accountStatus']) || 'active',
-    adminNote: data.adminNote ? String(data.adminNote) : undefined,
+    kycStatus: normalizeBusinessKycStatus(data.kycStatus, Boolean(data.verified)),
+    accountStatus: normalizeBusinessAccountStatus(data.accountStatus),
+    adminNote: data.adminNote ? String(data.adminNote).trim() || undefined : undefined,
     rating: Number(data.rating ?? 0),
     reviewCount: Number(data.reviewCount || 0),
     distanceKm: 0,
@@ -2966,30 +3220,26 @@ function mapShopDoc(d: { id: string; data: () => Record<string, unknown> }): Sho
   };
 }
 
-export async function getShopByOwnerUid(ownerUid: string): Promise<Shop | null> {
+export async function getShopByOwnerUid(
+  ownerUid: string,
+  options?: { forceRefresh?: boolean }
+): Promise<Shop | null> {
   const safeUid = cleanId(ownerUid);
   if (!safeUid) return null;
   const path = 'shops';
   try {
     const q = query(collection(db, 'shops'), where('ownerUid', '==', safeUid));
     const snap = await executeFirestoreWithRetry(
-      () => getDocs(q),
+      () => (options?.forceRefresh ? getDocsFromServer(q) : getDocs(q)),
       {
-        operationKey: `getShopByOwnerUid:${safeUid}`,
+        operationKey: `getShopByOwnerUid:${safeUid}${options?.forceRefresh ? ':server' : ''}`,
         maxRetries: 3,
         timeoutMs: 14000,
       }
     );
     if (snap.empty) return null;
     const mappedShops = snap.docs.map((d) => mapShopDoc(d));
-    const chosen =
-      mappedShops.find(
-        (s) =>
-          (s.verified === true || s.kycStatus === 'verified') &&
-          s.kycStatus !== 'rejected' &&
-          s.accountStatus !== 'suspended' &&
-          s.accountStatus !== 'deactivated'
-      ) ?? mappedShops[0];
+    const chosen = pickPreferredOwnedShop(mappedShops, safeUid) ?? mappedShops[0];
     const cachedMats = materialsCache.get(cleanId(chosen.id));
     return cachedMats ? { ...chosen, materials: cachedMats.value } : chosen;
   } catch (err) {
@@ -2998,16 +3248,18 @@ export async function getShopByOwnerUid(ownerUid: string): Promise<Shop | null> 
 }
 
 export async function getShopById(
-  shopId: string
+  shopId: string,
+  options?: { forceRefresh?: boolean }
 ): Promise<{ shop: Shop | null; accessDenied?: boolean }> {
   const safeShopId = cleanId(shopId);
   if (!safeShopId) return { shop: null };
   const path = `shops/${safeShopId}`;
   try {
+    const ref = doc(db, 'shops', safeShopId);
     const snap = await executeFirestoreWithRetry(
-      () => getDoc(doc(db, 'shops', safeShopId)),
+      () => (options?.forceRefresh ? getDocFromServer(ref) : getDoc(ref)),
       {
-        operationKey: `getShopById:${safeShopId}`,
+        operationKey: `getShopById:${safeShopId}${options?.forceRefresh ? ':server' : ''}`,
         maxRetries: 2,
         timeoutMs: 12000,
       }

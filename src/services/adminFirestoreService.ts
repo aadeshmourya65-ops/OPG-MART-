@@ -26,6 +26,7 @@ import {
   subscribeResilientSnapshot,
 } from '../lib/firebase';
 import { dispatchOrderPushNotification } from './fcmFirestoreService';
+import { isFirestoreTimestampLike } from './firestoreService';
 import {
   AdminAuditLog,
   CustomerComplaint,
@@ -151,22 +152,59 @@ export async function adminUpdateShopModeration(
     accountStatus?: 'active' | 'deactivated' | 'suspended';
     inStock?: boolean;
     adminNote?: string;
+    clearAdminNote?: boolean;
+    reactivateOwnerUser?: boolean;
   }
 ): Promise<void> {
   const safeShopId = cleanId(shop.id);
   const path = `shops/${safeShopId}`;
+  const isReactivating = patch.accountStatus === 'active';
   try {
     const updateBody: Record<string, unknown> = {
       updatedAt: serverTimestamp(),
     };
-    if (patch.verified !== undefined) updateBody.verified = Boolean(patch.verified);
-    if (patch.kycStatus !== undefined) updateBody.kycStatus = patch.kycStatus;
-    if (patch.accountStatus !== undefined) updateBody.accountStatus = patch.accountStatus;
-    if (patch.inStock !== undefined) updateBody.inStock = Boolean(patch.inStock);
-    if (patch.adminNote !== undefined) updateBody.adminNote = cleanString(patch.adminNote, 300);
+    if (isReactivating) {
+      updateBody.accountStatus = 'active';
+      updateBody.verified = patch.verified !== undefined ? Boolean(patch.verified) : true;
+      updateBody.kycStatus = patch.kycStatus !== undefined ? patch.kycStatus : 'verified';
+      updateBody.inStock = patch.inStock !== undefined ? Boolean(patch.inStock) : true;
+      updateBody.adminNote =
+        patch.adminNote !== undefined ? cleanString(patch.adminNote, 300) : '';
+    } else {
+      if (patch.verified !== undefined) updateBody.verified = Boolean(patch.verified);
+      if (patch.kycStatus !== undefined) updateBody.kycStatus = patch.kycStatus;
+      if (patch.kycStatus === 'rejected' && patch.verified === undefined) {
+        updateBody.verified = false;
+      }
+      if (patch.accountStatus !== undefined) updateBody.accountStatus = patch.accountStatus;
+      if (patch.inStock !== undefined) updateBody.inStock = Boolean(patch.inStock);
+      if (patch.clearAdminNote) {
+        updateBody.adminNote = '';
+      } else if (patch.adminNote !== undefined) {
+        updateBody.adminNote = cleanString(patch.adminNote, 300);
+      }
+    }
+
+    const shopRef = doc(db, 'shops', safeShopId);
+    const existingSnap = await getDocFromServer(shopRef).catch(() => getDoc(shopRef)).catch(() => null);
+    if (existingSnap?.exists()) {
+      const existingData = existingSnap.data() || {};
+      if (!existingData.id) {
+        updateBody.id = safeShopId;
+      }
+      if (!isFirestoreTimestampLike(existingData.createdAt)) {
+        updateBody.createdAt = serverTimestamp();
+      }
+      if (!existingData.kycStatus && updateBody.kycStatus === undefined) {
+        updateBody.kycStatus = existingData.verified === true ? 'verified' : 'pending';
+      }
+      if (typeof existingData.verified !== 'boolean' && updateBody.verified === undefined) {
+        updateBody.verified = existingData.kycStatus === 'verified';
+      }
+    }
 
     await executeFirestoreWithRetry(
-      () => updateDoc(doc(db, 'shops', safeShopId), updateBody),
+      () => updateDoc(shopRef, updateBody),
       {
         operationKey: `adminShopMod:${safeShopId}`,
         requireAuth: true,
@@ -177,21 +215,58 @@ export async function adminUpdateShopModeration(
       }
     );
 
+    // When Admin reactivates a retailer shop, also unblock/reactivate the linked users/{ownerUid}
+    // document if it was separately marked deactivated/blocked so the owner isn't stuck on the user gate.
+    if (isReactivating && patch.reactivateOwnerUser !== false && shop.ownerUid) {
+      const safeOwnerUid = cleanId(shop.ownerUid);
+      try {
+        const ownerRef = doc(db, 'users', safeOwnerUid);
+        const ownerSnap = await getDocFromServer(ownerRef).catch(() => getDoc(ownerRef));
+        if (ownerSnap.exists()) {
+          const ownerData = ownerSnap.data() || {};
+          const ownerStatus = String(ownerData.accountStatus || '').trim().toLowerCase();
+          if (ownerStatus === 'blocked' || ownerStatus === 'deactivated') {
+            await executeFirestoreWithRetry(
+              () =>
+                updateDoc(ownerRef, {
+                  accountStatus: 'active',
+                  adminNote: '',
+                  updatedAt: serverTimestamp(),
+                }),
+              {
+                operationKey: `adminShopReactivateOwner:${safeOwnerUid}`,
+                requireAuth: true,
+                confirmServerWrite: true,
+                maxRetries: 2,
+                timeoutMs: 15000,
+              }
+            );
+          }
+        }
+      } catch (ownerErr) {
+        console.warn('Linked retailer owner reactivation check skipped:', ownerErr);
+      }
+    }
+
     const statusSummary =
-      patch.accountStatus === 'suspended'
-        ? `Suspended retailer shop "${shop.name}"`
-        : patch.accountStatus === 'deactivated'
-          ? `Deactivated retailer shop "${shop.name}"`
-          : patch.verified === true
-            ? `Approved KYC & activated shop "${shop.name}"`
-            : patch.kycStatus === 'rejected'
-              ? `Rejected KYC for shop "${shop.name}"`
-              : `Updated shop moderation for "${shop.name}"`;
+      isReactivating
+        ? `Reactivated retailer shop "${shop.name}"`
+        : patch.accountStatus === 'suspended'
+          ? `Suspended retailer shop "${shop.name}"`
+          : patch.accountStatus === 'deactivated'
+            ? `Deactivated retailer shop "${shop.name}"`
+            : patch.verified === true
+              ? `Approved KYC & activated shop "${shop.name}"`
+              : patch.kycStatus === 'rejected'
+                ? `Rejected KYC for shop "${shop.name}"`
+                : `Updated shop moderation for "${shop.name}"`;
 
     await logAdminAction({
-      action: patch.accountStatus
-        ? `shop_${patch.accountStatus}`
-        : `shop_kyc_${patch.kycStatus || 'updated'}`,
+      action: isReactivating
+        ? 'shop_reactivated'
+        : patch.accountStatus
+          ? `shop_${patch.accountStatus}`
+          : `shop_kyc_${patch.kycStatus || 'updated'}`,
       targetType: 'shop',
       targetId: safeShopId,
       summary: statusSummary,
@@ -199,27 +274,36 @@ export async function adminUpdateShopModeration(
     });
 
     if (shop.ownerUid) {
+      const reasonSuffix = patch.adminNote?.trim() ? ` Reason: ${cleanString(patch.adminNote, 180)}` : '';
       await sendAdminNotificationSafe({
         recipientUid: shop.ownerUid,
         recipientRole: 'retailer',
         orderOrTargetId: safeShopId,
         shopId: safeShopId,
         title:
-          patch.accountStatus === 'suspended'
-            ? `Shop Suspended: ${shop.name}`
-            : patch.verified
-              ? `Shop Approved: ${shop.name}`
-              : patch.kycStatus === 'rejected'
-                ? `Shop KYC Rejected: ${shop.name}`
-                : `Shop Status Updated: ${shop.name}`,
+          isReactivating
+            ? `Shop Reactivated: ${shop.name}`
+            : patch.accountStatus === 'suspended'
+              ? `Shop Suspended: ${shop.name}`
+              : patch.accountStatus === 'deactivated'
+                ? `Shop Deactivated: ${shop.name}`
+                : patch.verified
+                  ? `Shop Approved: ${shop.name}`
+                  : patch.kycStatus === 'rejected'
+                    ? `Shop KYC Rejected: ${shop.name}`
+                    : `Shop Status Updated: ${shop.name}`,
         body:
-          patch.accountStatus === 'suspended'
-            ? 'Admin temporarily suspended your shop visibility. Contact support for review.'
-            : patch.verified
-              ? 'Your shop KYC is approved and live in Customer 15 KM discovery!'
-              : patch.kycStatus === 'rejected'
-                ? 'Your shop KYC was rejected. Please review documents and resubmit.'
-                : `Shop status updated (${patch.accountStatus || patch.kycStatus || 'active'}).`,
+          isReactivating
+            ? 'Your retailer account and shop have been reactivated by Admin. You can now access your Retailer Dashboard.'
+            : patch.accountStatus === 'suspended'
+              ? `Admin temporarily suspended your shop.${reasonSuffix}`
+              : patch.accountStatus === 'deactivated'
+                ? `Admin deactivated your shop.${reasonSuffix}`
+                : patch.verified
+                  ? 'Your shop KYC is approved and live in Customer 15 KM discovery!'
+                  : patch.kycStatus === 'rejected'
+                    ? `Your shop KYC was rejected.${reasonSuffix}`
+                    : `Shop status updated (${patch.accountStatus || patch.kycStatus || 'active'}).`,
         type: 'kyc',
       });
     }

@@ -326,7 +326,7 @@ test('7. Root-cause regressions: case-insensitive admin email, ownerUid shop pri
   const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
   assert.match(
     appSrc,
-    /const myRetailerShop = useMemo\(\(\) => \{\s*if \(!authUser \|\| authUser\.isAnonymous\) return undefined;\s*const owned = shops\.find\(\(s\) => s\.ownerUid === authUser\.uid\);/
+    /const myRetailerShop = useMemo\(\(\) => \{\s*if \(!authUser \|\| authUser\.isAnonymous\) return undefined;\s*const owned = pickPreferredOwnedShop\(shops, authUser\.uid, activeRetailerShopId\);/
   );
   assert.match(appSrc, /ownerUid=\{myRetailerShop\.ownerUid \|\| authUser\.uid\}/);
 

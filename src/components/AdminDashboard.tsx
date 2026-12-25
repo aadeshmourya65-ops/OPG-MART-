@@ -146,6 +146,8 @@ export interface AdminDashboardProps {
       accountStatus?: 'active' | 'deactivated' | 'suspended';
       inStock?: boolean;
       adminNote?: string;
+      clearAdminNote?: boolean;
+      reactivateOwnerUser?: boolean;
     }
   ) => Promise<void>;
   onUpdateUserAccountStatus: (
@@ -247,6 +249,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   >('all');
   const [shopCategoryFilter, setShopCategoryFilter] = useState<string>('all');
   const [inspectedShop, setInspectedShop] = useState<Shop | null>(null);
+  const [shopModModal, setShopModModal] = useState<{
+    shop: Shop;
+    action: 'suspend' | 'reject';
+  } | null>(null);
+  const [shopModNote, setShopModNote] = useState('');
 
   // Customers filters & detail modal
   const [userSearch, setUserSearch] = useState('');
@@ -1583,6 +1590,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         {shop.coverageAreaKm} {isHi ? 'किमी दायरा' : 'KM range'} ·{' '}
                         {isHi ? 'निर्देशांक:' : 'GPS:'} {shop.lat.toFixed(4)}, {shop.lng.toFixed(4)}
                       </div>
+                      <div className="text-[10px] text-slate-400 font-mono break-all">
+                        Shop ID: {shop.id} · Owner UID: {shop.ownerUid || 'missing'}
+                      </div>
+                      {(isSuspended || shop.kycStatus === 'rejected') && shop.adminNote && (
+                        <div className="text-[11px] font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-2.5 py-1.5 inline-block">
+                          {isHi ? 'प्रतिबंध का कारण:' : 'Restriction Reason:'} {shop.adminNote}
+                        </div>
+                      )}
                     </div>
 
                     <div className="flex flex-wrap items-center gap-1.5 shrink-0">
@@ -1597,7 +1612,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         </span>
                       </button>
 
-                      {!isApproved && (
+                      {!isApproved && shop.kycStatus !== 'rejected' && (
                         <button
                           type="button"
                           disabled={busyKey === `shop-approve-${shop.id}`}
@@ -1608,6 +1623,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 kycStatus: 'verified',
                                 accountStatus: 'active',
                                 inStock: true,
+                                clearAdminNote: true,
+                                reactivateOwnerUser: true,
                               })
                             )
                           }
@@ -1633,6 +1650,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 kycStatus: 'verified',
                                 accountStatus: 'active',
                                 inStock: true,
+                                clearAdminNote: true,
+                                reactivateOwnerUser: true,
                               })
                             )
                           }
@@ -1647,14 +1666,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         <button
                           type="button"
                           disabled={busyKey === `shop-reject-${shop.id}`}
-                          onClick={() =>
-                            void runAction(`shop-reject-${shop.id}`, () =>
-                              onUpdateShopModeration(shop, {
-                                verified: false,
-                                kycStatus: 'rejected',
-                              })
-                            )
-                          }
+                          onClick={() => {
+                            setShopModNote(shop.adminNote || '');
+                            setShopModModal({ shop, action: 'reject' });
+                          }}
                           className="px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
                         >
                           <XCircle className="w-3.5 h-3.5" />
@@ -1662,36 +1677,45 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         </button>
                       )}
 
-                      <button
-                        type="button"
-                        disabled={busyKey === `shop-suspend-${shop.id}`}
-                        onClick={() =>
-                          void runAction(`shop-suspend-${shop.id}`, () =>
-                            onUpdateShopModeration(shop, {
-                              accountStatus: isSuspended ? 'active' : 'suspended',
-                              verified: isSuspended ? true : shop.verified,
-                              kycStatus: isSuspended ? 'verified' : shop.kycStatus,
-                              inStock: isSuspended ? true : shop.inStock,
-                            })
-                          )
-                        }
-                        className={`px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60 ${
-                          isSuspended
-                            ? 'bg-blue-600 hover:bg-blue-700 text-white'
-                            : 'bg-amber-100 hover:bg-amber-200 text-amber-900'
-                        }`}
-                      >
-                        <Ban className="w-3.5 h-3.5" />
-                        <span>
-                          {isSuspended
-                            ? isHi
-                              ? 'पुनः सक्रिय करें'
-                              : 'Reactivate'
-                            : isHi
-                              ? 'निलंबित करें'
-                              : 'Suspend'}
-                        </span>
-                      </button>
+                      {isSuspended || shop.kycStatus === 'rejected' ? (
+                        <button
+                          type="button"
+                          disabled={busyKey === `shop-reactivate-${shop.id}`}
+                          onClick={() =>
+                            void runAction(`shop-reactivate-${shop.id}`, () =>
+                              onUpdateShopModeration(shop, {
+                                accountStatus: 'active',
+                                verified: true,
+                                kycStatus: 'verified',
+                                inStock: true,
+                                clearAdminNote: true,
+                                reactivateOwnerUser: true,
+                              })
+                            )
+                          }
+                          className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                        >
+                          {busyKey === `shop-reactivate-${shop.id}` ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                          )}
+                          <span>{isHi ? 'रिटेलर पुनः सक्रिय करें' : 'Reactivate Retailer'}</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={busyKey === `shop-suspend-${shop.id}`}
+                          onClick={() => {
+                            setShopModNote(shop.adminNote || '');
+                            setShopModModal({ shop, action: 'suspend' });
+                          }}
+                          className="px-3 py-1.5 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-900 text-xs font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                        >
+                          <Ban className="w-3.5 h-3.5" />
+                          <span>{isHi ? 'निलंबित करें' : 'Suspend'}</span>
+                        </button>
+                      )}
                     </div>
                   </div>
                 );
@@ -2080,6 +2104,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           {dist.officeAddress ? `${dist.officeAddress} · ` : ''}
                           {t('profile.distLabel')}: <strong>{dist.district}</strong>, {dist.state} ·{' '}
                           {isHi ? 'पिन कोड:' : 'PIN:'} {dist.pincode}
+                        </div>
+                        <div className="text-[10px] text-slate-400 font-mono break-all">
+                          Distributor ID: {dist.id} · Owner UID: {dist.ownerUid || 'missing'}
                         </div>
                         <div className="text-[11px] text-[#1565C0] font-semibold">
                           {isHi ? 'श्रेणियाँ:' : 'Categories:'}{' '}
@@ -3093,6 +3120,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   {isHi ? '15 किमी' : '15km'} ₹{inspectedShop.fare15Km}
                 </strong>
               </div>
+              <div className="col-span-2 pt-1 border-t border-slate-200 font-mono text-[11px] text-slate-600 break-all">
+                <span className="font-sans text-slate-500">{isHi ? 'स्वामित्व:' : 'Ownership:'}</span>{' '}
+                Shop ID: <strong>{inspectedShop.id}</strong> · Owner UID:{' '}
+                <strong>{inspectedShop.ownerUid || 'missing'}</strong>
+              </div>
             </div>
 
             <div className="space-y-2">
@@ -3120,6 +3152,184 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   ))}
                 </div>
               )}
+            </div>
+
+            <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3.5 text-xs space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span className="text-slate-500">{isHi ? 'खाता स्थिति:' : 'Account Status:'}</span>{' '}
+                  <strong className="text-slate-900">
+                    {translateAccountStatus(inspectedShop.accountStatus || 'active', language)}
+                  </strong>
+                  {' · '}
+                  <span className="text-slate-500">KYC:</span>{' '}
+                  <strong className="text-slate-900">
+                    {translateKycStatus(inspectedShop.kycStatus, language)}
+                  </strong>
+                </div>
+                {(inspectedShop.accountStatus === 'suspended' ||
+                  inspectedShop.accountStatus === 'deactivated' ||
+                  inspectedShop.kycStatus === 'rejected') && (
+                  <button
+                    type="button"
+                    disabled={busyKey === `shop-reactivate-modal-${inspectedShop.id}`}
+                    onClick={() =>
+                      void runAction(`shop-reactivate-modal-${inspectedShop.id}`, async () => {
+                        await onUpdateShopModeration(inspectedShop, {
+                          accountStatus: 'active',
+                          verified: true,
+                          kycStatus: 'verified',
+                          inStock: true,
+                          clearAdminNote: true,
+                          reactivateOwnerUser: true,
+                        });
+                        setInspectedShop(null);
+                      })
+                    }
+                    className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>{isHi ? 'रिटेलर पुनः सक्रिय करें' : 'Reactivate Retailer'}</span>
+                  </button>
+                )}
+              </div>
+              {inspectedShop.adminNote && (
+                <div className="rounded-xl bg-rose-50 border border-rose-200 px-3 py-2 text-rose-800 font-medium">
+                  {isHi ? 'एडमिन नोट / प्रतिबंध कारण:' : 'Admin Note / Restriction Reason:'}{' '}
+                  {inspectedShop.adminNote}
+                </div>
+              )}
+              {(() => {
+                const shopHistory = auditLogs.filter(
+                  (log) => log.targetType === 'shop' && log.targetId === inspectedShop.id
+                );
+                if (shopHistory.length === 0) return null;
+                return (
+                  <div className="pt-2 border-t border-slate-200 space-y-1.5">
+                    <div className="text-[11px] font-bold text-slate-700">
+                      {isHi
+                        ? `स्वीकृति / मॉडरेशन इतिहास (${shopHistory.length})`
+                        : `Approval & Moderation History (${shopHistory.length})`}
+                    </div>
+                    <div className="space-y-1 max-h-32 overflow-y-auto">
+                      {shopHistory.map((log) => (
+                        <div
+                          key={log.id}
+                          className="text-[11px] text-slate-600 flex items-start justify-between gap-2"
+                        >
+                          <span className="min-w-0">
+                            <strong className="text-slate-800">{log.summary}</strong>
+                            {log.details ? ` · ${log.details}` : ''}
+                          </span>
+                          <span className="text-[10px] text-slate-400 shrink-0">
+                            {log.createdAtLabel}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: SUSPEND / REJECT RETAILER WITH REASON */}
+      {shopModModal && (
+        <div className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-md w-full p-5 space-y-4 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="font-display font-bold text-base text-slate-900">
+                  {shopModModal.action === 'reject'
+                    ? isHi
+                      ? 'रिटेलर KYC अस्वीकार करें'
+                      : 'Reject Retailer KYC'
+                    : isHi
+                      ? 'रिटेलर खाता निलंबित करें'
+                      : 'Suspend Retailer Account'}
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">{shopModModal.shop.name}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setShopModModal(null);
+                  setShopModNote('');
+                }}
+                className="w-8 h-8 rounded-full bg-slate-100 flex items-center justify-center cursor-pointer"
+                aria-label={t('common.close')}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-1.5">
+              <label className="text-xs font-bold text-slate-700 block">
+                {isHi
+                  ? 'कारण / एडमिन नोट (रिटेलर को दिखाया जाएगा)'
+                  : 'Reason / Admin Note (shown to the retailer)'}
+              </label>
+              <textarea
+                rows={3}
+                maxLength={300}
+                value={shopModNote}
+                onChange={(e) => setShopModNote(e.target.value)}
+                placeholder={
+                  isHi
+                    ? 'उदाहरण: दस्तावेज़ अस्पष्ट हैं या संपर्क सत्यापन लंबित है।'
+                    : 'e.g. Verification documents unclear or pending review.'
+                }
+                className="w-full rounded-2xl border border-slate-200 px-3 py-2 text-xs text-slate-800 outline-none focus:border-[#1565C0]"
+              />
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setShopModModal(null);
+                  setShopModNote('');
+                }}
+                className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold cursor-pointer"
+              >
+                {t('common.cancel')}
+              </button>
+              <button
+                type="button"
+                disabled={busyKey === `shop-mod-${shopModModal.shop.id}`}
+                onClick={() =>
+                  void runAction(`shop-mod-${shopModModal.shop.id}`, async () => {
+                    const cleanReason = shopModNote.trim();
+                    if (shopModModal.action === 'reject') {
+                      await onUpdateShopModeration(shopModModal.shop, {
+                        verified: false,
+                        kycStatus: 'rejected',
+                        adminNote: cleanReason || undefined,
+                      });
+                    } else {
+                      await onUpdateShopModeration(shopModModal.shop, {
+                        accountStatus: 'suspended',
+                        adminNote: cleanReason || undefined,
+                      });
+                    }
+                    setShopModModal(null);
+                    setShopModNote('');
+                  })
+                }
+                className={`px-4 py-2 rounded-xl text-white text-xs font-bold cursor-pointer disabled:opacity-60 ${
+                  shopModModal.action === 'reject'
+                    ? 'bg-rose-600 hover:bg-rose-700'
+                    : 'bg-amber-600 hover:bg-amber-700'
+                }`}
+              >
+                {shopModModal.action === 'reject'
+                  ? isHi
+                    ? 'अस्वीकार की पुष्टि करें'
+                    : 'Confirm Reject'
+                  : isHi
+                    ? 'निलंबन की पुष्टि करें'
+                    : 'Confirm Suspend'}
+              </button>
             </div>
           </div>
         </div>

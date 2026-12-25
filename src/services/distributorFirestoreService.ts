@@ -7,6 +7,7 @@ import {
   getDoc,
   getDocFromServer,
   getDocs,
+  getDocsFromServer,
   limit,
   orderBy,
   query,
@@ -39,7 +40,13 @@ import {
   WholesaleOrderTimelineStep,
 } from '../types/opm';
 import { normalizeCategoryIds, resolveCategoryLabels } from '../utils/districtMatching';
-import { isApprovedActiveDistributor, isApprovedActiveRetailer } from '../utils/businessRoleGuards';
+import {
+  isApprovedActiveDistributor,
+  isApprovedActiveRetailer,
+  normalizeBusinessAccountStatus,
+  normalizeBusinessKycStatus,
+  pickPreferredOwnedDistributor,
+} from '../utils/businessRoleGuards';
 import { dispatchOrderPushNotification } from './fcmFirestoreService';
 import {
   formatRichOrderNotificationBody,
@@ -99,13 +106,10 @@ function mapDistributorDoc(d: { id: string; data: () => Record<string, unknown> 
       ? (data.locationSource as Distributor['locationSource'])
       : undefined,
     verified: Boolean(data.verified),
-    kycStatus:
-      (data.kycStatus as Distributor['kycStatus']) ||
-      (data.verified ? 'verified' : 'pending'),
+    kycStatus: normalizeBusinessKycStatus(data.kycStatus, Boolean(data.verified)),
     active: data.active === undefined ? true : Boolean(data.active),
-    accountStatus:
-      (data.accountStatus as Distributor['accountStatus']) || 'active',
-    adminNote: data.adminNote ? String(data.adminNote) : undefined,
+    accountStatus: normalizeBusinessAccountStatus(data.accountStatus),
+    adminNote: data.adminNote ? String(data.adminNote).trim() || undefined : undefined,
   };
 }
 
@@ -184,12 +188,9 @@ function mapVerifiedShopRow(d: { id: string; data: () => Record<string, unknown>
     shopPhoto: data.shopPhoto ? String(data.shopPhoto) : undefined,
     bio: data.bio ? String(data.bio) : undefined,
     verified: Boolean(data.verified),
-    kycStatus:
-      (data.kycStatus as Shop['kycStatus']) ||
-      (data.verified ? 'verified' : 'pending'),
-    accountStatus:
-      (data.accountStatus as Shop['accountStatus']) || 'active',
-    adminNote: data.adminNote ? String(data.adminNote) : undefined,
+    kycStatus: normalizeBusinessKycStatus(data.kycStatus, Boolean(data.verified)),
+    accountStatus: normalizeBusinessAccountStatus(data.accountStatus),
+    adminNote: data.adminNote ? String(data.adminNote).trim() || undefined : undefined,
     rating: Number(data.rating ?? 0),
     reviewCount: Number(data.reviewCount || 0),
     distanceKm: 0,
@@ -282,35 +283,34 @@ function mapWholesaleOrderDoc(
   };
 }
 
-export async function getDistributorByOwnerUid(ownerUid: string): Promise<Distributor | null> {
+export async function getDistributorByOwnerUid(
+  ownerUid: string,
+  options?: { forceRefresh?: boolean }
+): Promise<Distributor | null> {
   const safeUid = cleanId(ownerUid);
   if (!safeUid) return null;
   const path = 'distributors';
   try {
     const q = query(collection(db, 'distributors'), where('ownerUid', '==', safeUid), limit(10));
-    const snap = await getDocs(q);
+    const snap = await (options?.forceRefresh ? getDocsFromServer(q) : getDocs(q));
     if (snap.empty) return null;
     const mapped = snap.docs.map((d) => mapDistributorDoc(d));
-    return (
-      mapped.find(
-        (d) =>
-          (d.verified === true || d.kycStatus === 'verified') &&
-          d.kycStatus !== 'rejected' &&
-          d.accountStatus !== 'suspended' &&
-          d.accountStatus !== 'deactivated'
-      ) ?? mapped[0]
-    );
+    return pickPreferredOwnedDistributor(mapped, safeUid) ?? mapped[0];
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
   }
 }
 
-export async function getDistributorById(distributorId: string): Promise<Distributor | null> {
+export async function getDistributorById(
+  distributorId: string,
+  options?: { forceRefresh?: boolean }
+): Promise<Distributor | null> {
   const safeId = cleanId(distributorId);
   if (!safeId) return null;
   const path = `distributors/${safeId}`;
   try {
-    const snap = await getDoc(doc(db, 'distributors', safeId));
+    const ref = doc(db, 'distributors', safeId);
+    const snap = await (options?.forceRefresh ? getDocFromServer(ref) : getDoc(ref));
     if (!snap.exists()) return null;
     return mapDistributorDoc(snap);
   } catch (err) {

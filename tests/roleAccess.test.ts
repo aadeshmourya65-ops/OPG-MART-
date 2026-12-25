@@ -16,10 +16,15 @@ import {
   resolveSafeScreenForRole,
 } from '../src/utils/roleAccess';
 import {
+  getBusinessRestrictionInfo,
   isApprovedActiveDistributor,
   isApprovedActiveRetailer,
   isApprovedOwnerDistributor,
   isApprovedOwnerShop,
+  normalizeBusinessAccountStatus,
+  normalizeBusinessKycStatus,
+  pickPreferredOwnedDistributor,
+  pickPreferredOwnedShop,
 } from '../src/utils/businessRoleGuards';
 import type { Distributor, Shop } from '../src/types/opm';
 
@@ -151,20 +156,27 @@ test('Scenario 4: Verified Owner login receives Admin + Customer + Retailer + Di
   }
 });
 
-// Scenario 5: Rejected/suspended Retailer -> NO Retailer dashboard; legacy pending -> immediately active
-test('Scenario 5: Legacy pending Retailer logs in immediately while rejected or suspended Retailer is blocked', () => {
-  const legacyPendingCtx = {
+// Scenario 5: Pending, rejected, or suspended Retailer -> NO Retailer dashboard until Admin approval
+test('Scenario 5: Pending, rejected, or suspended Retailer is blocked from dashboard until Admin approves', () => {
+  const pendingCtx = {
     isAuthorizedAdmin: false,
     storedAccountRole: 'retailer' as const,
     ownedShop: pendingShop,
     hasExistingProfile: true,
     locationConfirmed: true,
   };
-  assert.deepEqual(resolveAuthorizedRoles(legacyPendingCtx), ['retailer']);
-  const activeRes = resolvePostLoginRole('retailer', legacyPendingCtx);
-  assert.equal(activeRes.targetRole, 'retailer');
-  assert.equal(activeRes.targetScreen, 'home');
-  assert.equal(activeRes.showRoleSelector, false);
+  assert.deepEqual(resolveAuthorizedRoles(pendingCtx), ['customer']);
+  const pendingLoginRes = resolvePostLoginRole('retailer', pendingCtx);
+  assert.equal(pendingLoginRes.targetRole, 'customer');
+  assert.equal(pendingLoginRes.targetScreen, 'access-denied');
+  assert.equal(pendingLoginRes.showRoleSelector, false);
+  assert.equal(pendingLoginRes.pendingApprovalPortal, 'retailer');
+  assert.equal(isScreenAuthorizedForRole('add-material', 'retailer', pendingCtx), false);
+
+  const pendingInfo = getBusinessRestrictionInfo(pendingShop, 'retailer');
+  assert.equal(pendingInfo.restricted, false);
+  assert.equal(pendingInfo.reasonCode, 'pending');
+  assert.match(pendingInfo.messageEn, /Pending Admin approval/i);
 
   const suspendedShop: Partial<Shop> = { ...approvedShop, accountStatus: 'suspended' };
   for (const shop of [rejectedShop, suspendedShop]) {
@@ -188,6 +200,20 @@ test('Scenario 5: Legacy pending Retailer logs in immediately while rejected or 
     assert.equal(urlEval.allowed, false);
     assert.equal(urlEval.deniedReason, 'pending_retailer');
   }
+
+  // Once Admin approves the shop, owner immediately gets locked Retailer Dashboard access
+  const approvedAfterCtx = {
+    isAuthorizedAdmin: false,
+    storedAccountRole: 'retailer' as const,
+    ownedShop: { ...pendingShop, verified: true, kycStatus: 'verified' as const, accountStatus: 'active' as const },
+    hasExistingProfile: true,
+    locationConfirmed: true,
+  };
+  assert.deepEqual(resolveAuthorizedRoles(approvedAfterCtx), ['retailer']);
+  const approvedLoginRes = resolvePostLoginRole('retailer', approvedAfterCtx);
+  assert.equal(approvedLoginRes.targetRole, 'retailer');
+  assert.equal(approvedLoginRes.targetScreen, 'home');
+  assert.equal(isScreenAuthorizedForRole('add-material', 'retailer', approvedAfterCtx), true);
 });
 
 // Scenario 6: Legacy pending Distributor -> immediately active; rejected/suspended -> blocked
@@ -438,7 +464,7 @@ test('Out-of-stock Retailer and paused Distributor stay on their own dashboards 
   };
   assert.equal(isApprovedActiveRetailer(outOfStockApprovedShop), false);
   assert.equal(isApprovedOwnerShop(outOfStockApprovedShop), true);
-  assert.equal(isApprovedOwnerShop(pendingShop), true);
+  assert.equal(isApprovedOwnerShop(pendingShop), false);
   assert.equal(isApprovedOwnerShop(rejectedShop), false);
   assert.equal(isApprovedOwnerShop({ ...approvedShop, accountStatus: 'suspended' }), false);
 
@@ -507,4 +533,133 @@ test('Role validator and auth flow reject missing/invalid roles and never gate E
   assert.match(deniedSrc, /case 'invalid_role':/);
   assert.match(deniedSrc, /case 'lookup_failed':/);
   assert.doesNotMatch(deniedSrc, /aadeshmourya65@gmail\.com/);
+});
+
+test('Retailer status normalization, restriction reason reporting, duplicate-doc preference, and Admin reactivation workflow', () => {
+  // Status normalization handles whitespace/casing without auto-reactivating restricted statuses
+  assert.equal(normalizeBusinessAccountStatus(' Active '), 'active');
+  assert.equal(normalizeBusinessAccountStatus(undefined), 'active');
+  assert.equal(normalizeBusinessAccountStatus('SUSPENDED'), 'suspended');
+  assert.equal(normalizeBusinessAccountStatus(' Deactivated '), 'deactivated');
+  assert.equal(normalizeBusinessAccountStatus('blocked'), 'deactivated');
+  assert.equal(normalizeBusinessKycStatus(' Verified ', true), 'verified');
+  assert.equal(normalizeBusinessKycStatus('REJECTED', false), 'rejected');
+  assert.equal(normalizeBusinessKycStatus(undefined, true), 'verified');
+
+  // Approved active retailer with whitespace/case variations is permitted
+  const casingShop = {
+    ...approvedShop,
+    kycStatus: ' Verified ' as Shop['kycStatus'],
+    accountStatus: ' Active ' as Shop['accountStatus'],
+  };
+  assert.equal(isApprovedOwnerShop(casingShop), true);
+  assert.equal(isApprovedActiveRetailer(casingShop), true);
+  assert.equal(getBusinessRestrictionInfo(casingShop, 'retailer').restricted, false);
+
+  // Genuinely suspended, deactivated, blocked, or rejected accounts stay blocked with real reason
+  const suspendedWithNote = {
+    ...approvedShop,
+    accountStatus: 'suspended' as const,
+    adminNote: 'Duplicate GST certificate submitted',
+  };
+  assert.equal(isApprovedOwnerShop(suspendedWithNote), false);
+  const suspInfo = getBusinessRestrictionInfo(suspendedWithNote, 'retailer');
+  assert.equal(suspInfo.restricted, true);
+  assert.equal(suspInfo.reasonCode, 'suspended');
+  assert.match(suspInfo.messageEn, /Duplicate GST certificate submitted/);
+  assert.match(suspInfo.messageHi, /Duplicate GST certificate submitted/);
+
+  const rejectedWithNote = {
+    ...approvedShop,
+    verified: false,
+    kycStatus: 'rejected' as const,
+    adminNote: 'Blurry shop photo',
+  };
+  assert.equal(isApprovedOwnerShop(rejectedWithNote), false);
+  const rejInfo = getBusinessRestrictionInfo(rejectedWithNote, 'retailer');
+  assert.equal(rejInfo.restricted, true);
+  assert.equal(rejInfo.reasonCode, 'rejected');
+  assert.match(rejInfo.messageEn, /Blurry shop photo/);
+
+  const blockedRawShop = {
+    ...approvedShop,
+    accountStatus: 'blocked' as unknown as Shop['accountStatus'],
+    adminNote: 'Policy review',
+  };
+  assert.equal(isApprovedOwnerShop(blockedRawShop), false);
+  assert.equal(getBusinessRestrictionInfo(blockedRawShop, 'retailer').reasonCode, 'deactivated');
+
+  // Missing shop profile is NOT misrepresented as Admin restriction
+  const missingInfo = getBusinessRestrictionInfo(null, 'retailer');
+  assert.equal(missingInfo.restricted, false);
+  assert.equal(missingInfo.reasonCode, 'missing_business');
+  assert.match(missingInfo.messageEn, /not been marked restricted/i);
+
+  // Multi-doc lookup prefers genuinely approved & active shop over an earlier restricted duplicate
+  const pickedShop = pickPreferredOwnedShop(
+    [
+      { ...rejectedWithNote, id: 'shop-old-rejected', ownerUid: 'ret-1' },
+      { ...approvedShop, id: 'shop-live-approved', ownerUid: 'ret-1' },
+    ],
+    'ret-1'
+  );
+  assert.equal(pickedShop?.id, 'shop-live-approved');
+
+  const pickedDist = pickPreferredOwnedDistributor(
+    [
+      { ...approvedDistributor, id: 'dist-old-susp', ownerUid: 'dist-1', accountStatus: 'suspended' },
+      { ...approvedDistributor, id: 'dist-live', ownerUid: 'dist-1' },
+    ],
+    'dist-1'
+  );
+  assert.equal(pickedDist?.id, 'dist-live');
+
+  // Static contract checks for Admin reactivation, server-forced refresh, and banner reason display
+  const adminSvc = fs.readFileSync(path.resolve('src/services/adminFirestoreService.ts'), 'utf8');
+  assert.match(adminSvc, /shop_reactivated/);
+  assert.match(adminSvc, /adminShopReactivateOwner:/);
+  assert.match(adminSvc, /updateBody\.adminNote =\s*patch\.adminNote !== undefined \? cleanString\(patch\.adminNote, 300\) : ''/);
+
+  const adminUi = fs.readFileSync(path.resolve('src/components/AdminDashboard.tsx'), 'utf8');
+  assert.match(adminUi, /Reactivate Retailer/);
+  assert.match(adminUi, /shopModModal/);
+  assert.match(adminUi, /Restriction Reason:/);
+
+  const fsSvc = fs.readFileSync(path.resolve('src/services/firestoreService.ts'), 'utf8');
+  assert.match(fsSvc, /getDocsFromServer\(q\)/);
+  assert.match(fsSvc, /getDocFromServer\(ref\)/);
+  assert.match(fsSvc, /pickPreferredOwnedShop/);
+
+  const distSvc = fs.readFileSync(path.resolve('src/services/distributorFirestoreService.ts'), 'utf8');
+  assert.match(distSvc, /getDocsFromServer\(q\)/);
+  assert.match(distSvc, /getDocFromServer\(ref\)/);
+  assert.match(distSvc, /pickPreferredOwnedDistributor/);
+
+  const appSrc = fs.readFileSync(path.resolve('src/App.tsx'), 'utf8');
+  assert.match(appSrc, /handleAuthenticatedRole\(targetRetryRole, undefined, \{ forceRefresh: true \}\)/);
+  assert.match(appSrc, /getBusinessRestrictionInfo\(roleAuthContext\.ownedShop, 'retailer'\)/);
+  assert.match(appSrc, /Check Approval Status/);
+  assert.match(appSrc, /pickPreferredOwnedShop\(shops, authUser\.uid/);
+  assert.match(adminUi, /Shop ID:/);
+  assert.match(adminUi, /Owner UID:/);
+  assert.match(adminUi, /Approval & Moderation History/);
+
+  const rulesSrc = fs.readFileSync(path.resolve('firestore.rules'), 'utf8');
+  assert.match(rulesSrc, /function isApprovedActiveShopData\(shop\)/);
+  assert.match(rulesSrc, /incoming\(\)\.verified == false\s*&&\s*incoming\(\)\.kycStatus == 'pending'/);
+  assert.match(rulesSrc, /isApprovedActiveShopData\(get\(\/databases\/\$\(database\)\/documents\/shops\/\$\(shopId\)\)\.data\)/);
+  assert.match(rulesSrc, /isDistributorNotRestrictedData\(/);
+  assert.doesNotMatch(rulesSrc, /allow\s+(read|write|read,\s*write)\s*:\s*if\s+true/);
+
+  const storageSrc = fs.readFileSync(path.resolve('storage.rules'), 'utf8');
+  assert.match(storageSrc, /match \/customers\/\{userId\}\/\{folder\}\/\{fileName\}[\s\S]*?request\.auth\.uid == userId \|\| isAdmin\(\)/);
+  assert.doesNotMatch(storageSrc, /allow\s+(read|write|read,\s*write)\s*:\s*if\s+true/);
+
+  const fsServiceSrc = fs.readFileSync(path.resolve('src/services/firestoreService.ts'), 'utf8');
+  assert.match(fsServiceSrc, /export async function registerRetailerShopAndProfile/);
+  assert.match(fsServiceSrc, /writeBatch\(db\)/);
+  assert.match(fsServiceSrc, /if \(!isApprovedOwnerShop\(normalizedShopStatus\)\)/);
+
+  const apiSrc = fs.readFileSync(path.resolve('server/apiApp.ts'), 'utf8');
+  assert.match(apiSrc, /const shopVerified = shopData\.verified === true \|\| shopKyc === 'verified'/);
 });

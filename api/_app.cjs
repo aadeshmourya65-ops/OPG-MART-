@@ -150087,6 +150087,7 @@ var require_messaging2 = __commonJS({
 var apiApp_exports = {};
 __export(apiApp_exports, {
   createApiApp: () => createApiApp,
+  stripUndefinedFields: () => stripUndefinedFields,
   validateGeminiApiKeyValue: () => validateGeminiApiKeyValue
 });
 module.exports = __toCommonJS(apiApp_exports);
@@ -221299,6 +221300,10 @@ function getFirebaseAdminFirestore() {
   if (!appInstance) return null;
   try {
     cachedAdminFirestore = firebaseConfig.firestoreDatabaseId ? getFirestore(appInstance, firebaseConfig.firestoreDatabaseId) : getFirestore(appInstance);
+    try {
+      cachedAdminFirestore.settings({ ignoreUndefinedProperties: true });
+    } catch {
+    }
     return cachedAdminFirestore;
   } catch (err) {
     console.error(
@@ -221335,20 +221340,32 @@ function persistFcmRegistry() {
 }
 hydrateFcmRegistry();
 var notificationDeliveryLogs = [];
+function stripUndefinedFields(obj) {
+  const cleaned = {};
+  for (const [key, value] of Object.entries(obj)) {
+    if (value !== void 0) {
+      cleaned[key] = value;
+    }
+  }
+  return cleaned;
+}
 function recordNotificationDeliveryLog(entry) {
-  const fullEntry = {
+  const fullEntry = stripUndefinedFields({
     id: `nlog_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
     timestamp: (/* @__PURE__ */ new Date()).toISOString(),
     runtime: detectServerRuntimeKind(),
     ...entry
-  };
+  });
   notificationDeliveryLogs.unshift(fullEntry);
   if (notificationDeliveryLogs.length > 200) {
     notificationDeliveryLogs.length = 200;
   }
   const adminDb = getFirebaseAdminFirestore();
   if (adminDb) {
-    void adminDb.collection("notificationLogs").doc(fullEntry.id).set(fullEntry).catch(() => void 0);
+    try {
+      void adminDb.collection("notificationLogs").doc(fullEntry.id).set(fullEntry).catch(() => void 0);
+    } catch {
+    }
   }
 }
 async function fetchFallbackFirestoreTokensForRecipient(recipientUid, recipientRole) {
@@ -222797,13 +222814,18 @@ function createApiApp() {
           if (typeof userData.shopId === "string" && userData.shopId.trim()) {
             const shopSnap = await adminDb.collection("shops").doc(userData.shopId.trim()).get();
             const shopData = shopSnap.exists ? shopSnap.data() || {} : {};
-            const isApproved = shopData.ownerUid === req.uid && (shopData.verified === true || shopData.kycStatus === "verified") && shopData.kycStatus !== "rejected" && shopData.inStock !== false && shopData.accountStatus !== "suspended" && shopData.accountStatus !== "deactivated";
+            const shopKyc = String(shopData.kycStatus ?? "").trim().toLowerCase();
+            const shopAcc = String(shopData.accountStatus ?? "").trim().toLowerCase();
+            const shopVerified = shopData.verified === true || shopKyc === "verified";
+            const isApproved = shopData.ownerUid === req.uid && shopVerified && shopKyc !== "rejected" && shopAcc !== "suspended" && shopAcc !== "deactivated" && shopAcc !== "blocked";
             approvedRetailer = Boolean(isApproved);
           }
           if (typeof userData.distributorId === "string" && userData.distributorId.trim()) {
             const distSnap = await adminDb.collection("distributors").doc(userData.distributorId.trim()).get();
             const distData = distSnap.exists ? distSnap.data() || {} : {};
-            const isApproved = distData.ownerUid === req.uid && (distData.verified === true || distData.kycStatus === "verified") && distData.kycStatus !== "rejected" && distData.active !== false && distData.accountStatus !== "suspended" && distData.accountStatus !== "deactivated";
+            const distKyc = String(distData.kycStatus ?? "").trim().toLowerCase();
+            const distAcc = String(distData.accountStatus ?? "").trim().toLowerCase();
+            const isApproved = distData.ownerUid === req.uid && distKyc !== "rejected" && distAcc !== "suspended" && distAcc !== "deactivated" && distAcc !== "blocked";
             approvedDistributor = Boolean(isApproved);
           }
           source = "firebase-admin-verified";
@@ -226101,6 +226123,7 @@ ${linkContext.summaryText}
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
   createApiApp,
+  stripUndefinedFields,
   validateGeminiApiKeyValue
 });
 /*! Bundled license information:

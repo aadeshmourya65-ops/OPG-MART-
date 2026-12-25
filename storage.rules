@@ -57,7 +57,10 @@ service firebase.storage {
 
     // --- 2. Customer Scoped Account / Order / Support Images (Owner or Admin only) ---
     match /customers/{userId}/{folder}/{fileName} {
-      allow read: if isValidId(userId) && isValidId(folder) && isAuthenticatedUser();
+      allow read: if isValidId(userId)
+        && isValidId(folder)
+        && isAuthenticatedUser()
+        && (request.auth.uid == userId || isAdmin());
       allow write: if isValidId(userId)
         && isValidId(folder)
         && isAuthenticatedUser()
@@ -70,6 +73,9 @@ service firebase.storage {
     }
 
     // --- 3. Retailer Shop Product Photos (1 to 12 photos per SKU + Variants) ---
+    // Note: Firebase Storage cross-service firestore.get() only supports the (default) database,
+    // while OPM MART uses named DB ai-studio-opmmart-0b17adb6-6fdf-4a57-b79e-0fa825003dd8.
+    // Ownership is therefore enforced via path-bound ownerUid == request.auth.uid + Firestore rules on publish.
     match /shops/{shopId}/materials/{ownerUid}/{materialId}/{fileName} {
       allow read: if isValidId(shopId)
         && isValidId(ownerUid)

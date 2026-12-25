@@ -2,6 +2,8 @@ import React from 'react';
 import {
   ArrowRight,
   Building2,
+  Clock,
+  Loader2,
   LogOut,
   ShieldAlert,
   ShieldCheck,
@@ -175,6 +177,7 @@ export const AccessDeniedView: React.FC<AccessDeniedViewProps> = ({
 }) => {
   const { language } = useLanguage();
   const isHi = language === 'hi';
+  const [checking, setChecking] = React.useState(false);
 
   const getMessage = () => {
     if (evaluation.detailMessage) {
@@ -183,12 +186,12 @@ export const AccessDeniedView: React.FC<AccessDeniedViewProps> = ({
     switch (evaluation.deniedReason) {
       case 'pending_retailer':
         return isHi
-          ? 'आपका रिटेलर खाता वर्तमान में एडमिन द्वारा निलंबित, अस्वीकृत या निष्क्रिय किया गया है। सहायता के लिए एडमिन से संपर्क करें।'
-          : 'Your Retailer account is currently suspended, rejected, or deactivated by Admin. Please contact support to reactivate it.';
+          ? 'आपका रिटेलर पंजीकरण एडमिन की स्वीकृति के लिए लंबित है या वर्तमान में प्रतिबंधित है। स्थिति देखने के लिए "स्वीकृति स्थिति पुनः जाँचें" दबाएँ।'
+          : 'Your Retailer account is pending Admin approval or currently restricted. Tap "Check Approval Status" to refresh your live status.';
       case 'pending_distributor':
         return isHi
-          ? 'आपका डिस्ट्रीब्यूटर खाता वर्तमान में एडमिन द्वारा निलंबित, अस्वीकृत या निष्क्रिय किया गया है। सहायता के लिए एडमिन से संपर्क करें।'
-          : 'Your Distributor account is currently suspended, rejected, or deactivated by Admin. Please contact support to reactivate it.';
+          ? 'आपका डिस्ट्रीब्यूटर खाता वर्तमान में लंबित, निलंबित, अस्वीकृत या निष्क्रिय है। सहायता के लिए एडमिन से संपर्क करें।'
+          : 'Your Distributor account is currently pending, suspended, rejected, or deactivated. Please contact support for help.';
       case 'missing_profile':
         return isHi
           ? 'आपके खाते का Firestore उपयोगकर्ता दस्तावेज़ (users/{uid}) नहीं मिला। सुरक्षा कारणों से Customer Dashboard नहीं खोला गया है। कृपया पुनः प्रयास करें या साइन आउट करके सही खाते से लॉगिन करें।'
@@ -223,43 +226,100 @@ export const AccessDeniedView: React.FC<AccessDeniedViewProps> = ({
     evaluation.deniedReason === 'missing_profile' ||
     evaluation.deniedReason === 'invalid_role' ||
     evaluation.deniedReason === 'lookup_failed';
+  const isMissingBusinessDoc =
+    isPendingBusiness &&
+    typeof evaluation.detailMessage === 'string' &&
+    (evaluation.detailMessage.includes('could not be found') ||
+      evaluation.detailMessage.includes('नहीं मिली'));
+  const isAwaitingApproval =
+    isPendingBusiness &&
+    !isMissingBusinessDoc &&
+    (evaluation.statusKind === 'pending' ||
+      (typeof evaluation.detailMessage === 'string' &&
+        (evaluation.detailMessage.toLowerCase().includes('pending admin approval') ||
+          evaluation.detailMessage.includes('एडमिन की स्वीकृति के लिए लंबित') ||
+          evaluation.detailMessage.includes('एडमिन स्वीकृति के लिए लंबित'))));
+
+  const handleRetryClick = async () => {
+    if (!onRetry || checking) return;
+    setChecking(true);
+    try {
+      await onRetry();
+    } finally {
+      setChecking(false);
+    }
+  };
 
   return (
     <div className="min-h-[100dvh] bg-[#F4F6FB] flex items-center justify-center p-4">
-      <div className="max-w-md w-full bg-white rounded-3xl border border-rose-200 shadow-lg p-7 text-center space-y-5">
-        <div className="w-16 h-16 mx-auto rounded-2xl bg-rose-50 border border-rose-200 flex items-center justify-center text-rose-600">
-          <ShieldAlert className="w-8 h-8" />
+      <div
+        className={`max-w-md w-full bg-white rounded-3xl border shadow-lg p-7 text-center space-y-5 ${
+          isAwaitingApproval ? 'border-amber-200' : 'border-rose-200'
+        }`}
+      >
+        <div
+          className={`w-16 h-16 mx-auto rounded-2xl border flex items-center justify-center ${
+            isAwaitingApproval
+              ? 'bg-amber-50 border-amber-200 text-amber-600'
+              : 'bg-rose-50 border-rose-200 text-rose-600'
+          }`}
+        >
+          {isAwaitingApproval ? (
+            <Clock className="w-8 h-8" />
+          ) : (
+            <ShieldAlert className="w-8 h-8" />
+          )}
         </div>
         <div className="space-y-2">
-          <p className="text-xs font-extrabold uppercase tracking-wider text-rose-600">
-            {isPendingBusiness
+          <p
+            className={`text-xs font-extrabold uppercase tracking-wider ${
+              isAwaitingApproval ? 'text-amber-700' : 'text-rose-600'
+            }`}
+          >
+            {isMissingBusinessDoc
               ? isHi
-                ? 'खाता प्रतिबंधित'
-                : 'Account Restricted'
-              : isAccountError
+                ? 'प्रोफ़ाइल नहीं मिली'
+                : 'Profile Not Found'
+              : isAwaitingApproval
                 ? isHi
-                  ? 'खाता सत्यापन त्रुटि'
-                  : 'Account Verification Error'
-                : isHi
-                  ? '403 · पहुंच अस्वीकृत'
-                  : '403 · Access Denied'}
+                  ? 'एडमिन स्वीकृति लंबित'
+                  : 'Pending Admin Approval'
+                : isPendingBusiness
+                  ? isHi
+                    ? 'खाता प्रतिबंधित'
+                    : 'Account Restricted'
+                  : isAccountError
+                    ? isHi
+                      ? 'खाता सत्यापन त्रुटि'
+                      : 'Account Verification Error'
+                    : isHi
+                      ? '403 · पहुंच अस्वीकृत'
+                      : '403 · Access Denied'}
           </p>
           <h1 className="font-display font-extrabold text-xl text-slate-900">
-            {isPendingBusiness
+            {isMissingBusinessDoc
               ? isHi
-                ? 'खाता वर्तमान में निष्क्रिय है'
-                : 'Account Currently Inactive'
-              : isAccountError
-                ? evaluation.deniedReason === 'lookup_failed'
+                ? 'व्यवसाय प्रोफ़ाइल उपलब्ध नहीं है'
+                : 'Business Profile Unavailable'
+              : isAwaitingApproval
+                ? isHi
+                  ? 'आपका आवेदन समीक्षाधीन है'
+                  : 'Application Under Review'
+                : isPendingBusiness
                   ? isHi
-                    ? 'प्रोफ़ाइल लोड नहीं हो सकी'
-                    : 'Unable to Verify Role'
-                  : isHi
-                    ? 'अमान्य या अनुपलब्ध खाता प्रोफ़ाइल'
-                    : 'Invalid or Missing Account Profile'
-                : isHi
-                  ? 'आप इस डैशबोर्ड को नहीं खोल सकते'
-                  : 'Dashboard Access Restricted'}
+                    ? 'खाता वर्तमान में निष्क्रिय है'
+                    : 'Account Currently Inactive'
+                  : isAccountError
+                    ? evaluation.deniedReason === 'lookup_failed'
+                      ? isHi
+                        ? 'प्रोफ़ाइल लोड नहीं हो सकी'
+                        : 'Unable to Verify Role'
+                      : isHi
+                        ? 'अमान्य या अनुपलब्ध खाता प्रोफ़ाइल'
+                        : 'Invalid or Missing Account Profile'
+                    : isHi
+                      ? 'आप इस डैशबोर्ड को नहीं खोल सकते'
+                      : 'Dashboard Access Restricted'}
           </h1>
           <p className="text-sm text-slate-600 leading-relaxed">{getMessage()}</p>
         </div>
@@ -267,16 +327,24 @@ export const AccessDeniedView: React.FC<AccessDeniedViewProps> = ({
           {onRetry && (isPendingBusiness || isAccountError) && (
             <button
               type="button"
-              onClick={() => void onRetry()}
-              className="w-full py-3 rounded-2xl bg-[#1565C0] hover:bg-[#0D47A1] text-white font-bold text-sm cursor-pointer transition-colors"
+              disabled={checking}
+              onClick={() => void handleRetryClick()}
+              className="w-full py-3 rounded-2xl bg-[#1565C0] hover:bg-[#0D47A1] disabled:opacity-70 text-white font-bold text-sm cursor-pointer transition-colors inline-flex items-center justify-center gap-2"
             >
-              {isPendingBusiness
-                ? isHi
-                  ? 'स्वीकृति स्थिति पुनः जाँचें'
-                  : 'Check Approval Status'
-                : isHi
-                  ? 'पुनः प्रयास करें'
-                  : 'Retry Verification'}
+              {checking && <Loader2 className="w-4 h-4 animate-spin" />}
+              <span>
+                {checking
+                  ? isHi
+                    ? 'स्थिति जाँची जा रही है...'
+                    : 'Checking Status...'
+                  : isPendingBusiness
+                    ? isHi
+                      ? 'स्वीकृति स्थिति पुनः जाँचें'
+                      : 'Check Approval Status'
+                    : isHi
+                      ? 'पुनः प्रयास करें'
+                      : 'Retry Verification'}
+              </span>
             </button>
           )}
           {onSignOut && (isPendingBusiness || isAccountError) && (

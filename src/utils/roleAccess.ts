@@ -46,6 +46,7 @@ export interface UrlAccessEvaluation {
     | 'missing_profile'
     | 'invalid_role'
     | 'lookup_failed';
+  statusKind?: 'pending' | 'restricted' | 'missing';
   detailMessage?: string;
 }
 
