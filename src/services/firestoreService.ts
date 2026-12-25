@@ -2687,13 +2687,18 @@ export async function addShopMaterial(material: MaterialItem) {
             if (info.reasonCode) {
               errorToReport = new Error(`permission-denied: ${info.messageEn}`);
             } else {
+              const rawOwnerMatch = sd.ownerUid === currentUser.uid;
+              const verifiedType = typeof sd.verified;
+              const optSummary = `pu:${Number(debugPayloadSummary.photoCount || 0)},cp:${Number(debugPayloadSummary.catalogPhotoCount || 0)},var:${Number(debugPayloadSummary.variantCount || 0)},keys:${Array.isArray(debugPayloadSummary.keys) ? debugPayloadSummary.keys.length : 0}`;
+              const provider = currentUser.providerData?.[0]?.providerId || 'unknown';
               errorToReport = new Error(
-                `permission-denied: Shop status is approved/active but Firestore denied ${lastWriteOp} [kyc=${String(sd.kycStatus ?? 'missing')}, verified=${String(sd.verified ?? 'missing')}, acc=${String(sd.accountStatus ?? 'missing')}, ownerMatch=${serverShopOwnerUid === currentUser.uid}, admin=${isAdmin}, emailVerified=${Boolean(currentUser.emailVerified)}].`
+                `permission-denied: Shop status is approved/active but Firestore denied ${lastWriteOp} [kyc=${JSON.stringify(sd.kycStatus ?? null)}, verified=${JSON.stringify(sd.verified ?? null)}(${verifiedType}), acc=${JSON.stringify(sd.accountStatus ?? null)}, rawOwnerMatch=${rawOwnerMatch}, admin=${isAdmin}, emailVerified=${Boolean(currentUser.emailVerified)}, provider=${provider}, tokRef=${tokenRefreshAttempted}, ${optSummary}].`
               );
             }
           } else {
+            const rawOwnerMatch = sd.ownerUid === currentUser.uid;
             errorToReport = new Error(
-              `permission-denied: Admin write denied by Firestore rules [kyc=${String(sd.kycStatus ?? 'missing')}, verified=${String(sd.verified ?? 'missing')}, acc=${String(sd.accountStatus ?? 'missing')}, ownerMatch=${serverShopOwnerUid === currentUser.uid}, admin=${isAdmin}, emailVerified=${Boolean(currentUser.emailVerified)}].`
+              `permission-denied: Admin write denied by Firestore rules [kyc=${JSON.stringify(sd.kycStatus ?? null)}, verified=${JSON.stringify(sd.verified ?? null)}(${typeof sd.verified}), acc=${JSON.stringify(sd.accountStatus ?? null)}, rawOwnerMatch=${rawOwnerMatch}, admin=${isAdmin}, emailVerified=${Boolean(currentUser.emailVerified)}].`
             );
           }
         } else {

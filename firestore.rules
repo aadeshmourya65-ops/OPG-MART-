@@ -268,9 +268,8 @@ service cloud.firestore {
           data.specifications is list && data.specifications.size() <= 24
           && (data.specifications.size() == 0 || (
             data.specifications[0] is map
+            && data.specifications[0].keys().hasAll(['label', 'value'])
             && data.specifications[0].keys().hasOnly(['label', 'value', 'confirmed'])
-            && 'label' in data.specifications[0]
-            && 'value' in data.specifications[0]
             && data.specifications[0].label is string
             && data.specifications[0].label.size() <= 100
             && data.specifications[0].value is string
@@ -314,12 +313,8 @@ service cloud.firestore {
           data.catalogPhotos is list && data.catalogPhotos.size() <= 12
           && (data.catalogPhotos.size() == 0 || (
             data.catalogPhotos[0] is map
+            && data.catalogPhotos[0].keys().hasAll(['id', 'angleKey', 'label', 'url', 'approved'])
             && data.catalogPhotos[0].keys().hasOnly(['id', 'angleKey', 'label', 'url', 'thumbUrl', 'approved', 'sourceType'])
-            && 'id' in data.catalogPhotos[0]
-            && 'angleKey' in data.catalogPhotos[0]
-            && 'label' in data.catalogPhotos[0]
-            && 'url' in data.catalogPhotos[0]
-            && 'approved' in data.catalogPhotos[0]
             && data.catalogPhotos[0].id is string && data.catalogPhotos[0].id.size() <= 80
             && data.catalogPhotos[0].angleKey is string && data.catalogPhotos[0].angleKey.size() <= 40
             && data.catalogPhotos[0].label is string && data.catalogPhotos[0].label.size() <= 160
@@ -333,15 +328,12 @@ service cloud.firestore {
           data.variants is list && data.variants.size() <= 24
           && (data.variants.size() == 0 || (
             data.variants[0] is map
+            && data.variants[0].keys().hasAll(['id', 'label', 'saleRate', 'stock'])
             && data.variants[0].keys().hasOnly([
               'id', 'sku', 'label', 'color', 'size', 'ram', 'storage', 'material', 'weight',
               'purchaseRate', 'saleRate', 'basePrice', 'gstAmount', 'finalPrice', 'stock',
               'photoUrl', 'photoUrls'
             ])
-            && 'id' in data.variants[0]
-            && 'label' in data.variants[0]
-            && 'saleRate' in data.variants[0]
-            && 'stock' in data.variants[0]
             && data.variants[0].id is string && data.variants[0].id.size() <= 80
             && data.variants[0].label is string && data.variants[0].label.size() >= 1 && data.variants[0].label.size() <= 240
             && data.variants[0].saleRate is number && data.variants[0].saleRate >= 0
@@ -1000,12 +992,12 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && exists(/databases/$(database)/documents/shops/$(shopId))
           && (
-            isAdmin()
-            || (
+            (
               incoming().ownerUid == request.auth.uid
               && get(/databases/$(database)/documents/shops/$(shopId)).data.ownerUid == request.auth.uid
               && isApprovedActiveShopDataForWrite(get(/databases/$(database)/documents/shops/$(shopId)).data)
             )
+            || isAdmin()
           );
 
         allow update: if isValidId(shopId)

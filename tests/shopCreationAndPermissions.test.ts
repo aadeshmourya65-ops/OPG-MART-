@@ -238,4 +238,179 @@ test('5. Material write rules align approved/active shop checks with businessRol
   assert.match(fsSvc, /Shop status is approved\/active but Firestore denied/);
 });
 
+test('6. Regression: exact shop-1798184724374 / mat-my2p2dhv-3-5651f4a21e41 CREATE rule evaluation & payload parity', async () => {
+  const { buildMaterialWritePayload, validateMaterialPayloadAgainstRules } = await import(
+    '../src/services/firestoreService'
+  );
+  const rules = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+
+  // Verify no conflicting CREATE match statements exist on materials
+  const matMatches = rules.match(/match .*materials\/\{materialId\}/g) || [];
+  assert.equal(matMatches.length, 2, 'Expected only collectionGroup read match + shops/materials match');
+  const cgBlock = rules.match(/match \/\{path=\*\*\}\/materials\/\{materialId\} \{([\s\S]*?)\n    \}/);
+  assert.ok(cgBlock);
+  assert.equal(/allow\s+(create|write)/.test(cgBlock[1]), false, 'collectionGroup match must not define create/write');
+
+  // Verify owner check precedes isAdmin() in allow create (avoids extra exists(admins) read)
+  const createBlock = rules.match(/match \/materials\/\{materialId\}[\s\S]*?allow create:([\s\S]*?);/);
+  assert.ok(createBlock);
+  assert.ok(
+    createBlock[1].indexOf('incoming().ownerUid == request.auth.uid') < createBlock[1].indexOf('isAdmin()'),
+    'Owner branch must be evaluated before isAdmin() on material create'
+  );
+  assert.equal(/resource\.data|existing\(\)/.test(createBlock[1]), false, 'allow create must never reference resource.data/existing()');
+  assert.match(createBlock[1], /incoming\(\)\.id == materialId/);
+  assert.match(createBlock[1], /incoming\(\)\.shopId == shopId/);
+  assert.match(createBlock[1], /incoming\(\)\.createdAt == request\.time/);
+  assert.match(createBlock[1], /incoming\(\)\.updatedAt == request\.time/);
+  assert.match(rules, /data\.specifications\[0\]\.keys\(\)\.hasAll\(\['label', 'value'\]\)/);
+  assert.match(rules, /data\.catalogPhotos\[0\]\.keys\(\)\.hasAll\(\['id', 'angleKey', 'label', 'url', 'approved'\]\)/);
+  assert.match(rules, /data\.variants\[0\]\.keys\(\)\.hasAll\(\['id', 'label', 'saleRate', 'stock'\]\)/);
+
+  // Mirror the exact CREATE rule evaluation for shop-1798184724374 / mat-my2p2dhv-3-5651f4a21e41
+  const shopId = 'shop-1798184724374';
+  const matId = 'mat-my2p2dhv-3-5651f4a21e41';
+  const ownerUid = 'verifiedRetailerUid_001';
+  const evalCreateRule = (params: {
+    authUid: string | null;
+    provider?: string;
+    shopDoc: Record<string, unknown> | null;
+    payload: Record<string, unknown>;
+  }) => {
+    if (!params.authUid || params.provider === 'anonymous') return { ok: false, reason: 'auth' };
+    if (!params.shopDoc) return { ok: false, reason: 'shop_missing' };
+    const issues = validateMaterialPayloadAgainstRules(params.payload, shopId, 'create');
+    if (issues.length > 0) return { ok: false, reason: `isValidMaterial:${issues.join(',')}` };
+    if (params.payload.id !== matId) return { ok: false, reason: 'id_mismatch' };
+    if (params.payload.shopId !== shopId) return { ok: false, reason: 'shopId_mismatch' };
+    if (params.payload.ownerUid !== params.authUid) return { ok: false, reason: 'payload_ownerUid' };
+    if (params.shopDoc.ownerUid !== params.authUid) return { ok: false, reason: 'shop_ownerUid_exact' };
+    const kyc = typeof params.shopDoc.kycStatus === 'string' ? params.shopDoc.kycStatus.trim().toLowerCase() : null;
+    const approved =
+      (kyc !== null && (kyc === 'verified' || kyc === 'approved')) || params.shopDoc.verified === true;
+    const notRejected = kyc === null || kyc !== 'rejected';
+    const acc = params.shopDoc.accountStatus;
+    const active =
+      acc === undefined ||
+      acc === null ||
+      (typeof acc === 'string' && (acc.trim() === '' || acc.trim().toLowerCase() === 'active'));
+    if (!(approved && notRejected && active)) return { ok: false, reason: 'shop_status' };
+    return { ok: true, reason: 'ok' };
+  };
+
+  const { payload } = buildMaterialWritePayload(
+    {
+      id: matId,
+      shopId,
+      ownerUid,
+      type: 'Building Material',
+      name: 'UltraTech Weather Plus Cement 50kg',
+      company: 'UltraTech',
+      brand: 'UltraTech',
+      unit: 'Bag',
+      purchaseRate: 350,
+      saleRate: 395,
+      basePrice: 395,
+      gstAmount: 110.6,
+      finalPrice: 505.6,
+      gstMode: 'exclusive',
+      gstInclusive: false,
+      gstPercent: 28,
+      stock: 40,
+      listed: true,
+      description: 'Premium PPC cement for all structural needs.',
+      additionalInfo: 'BIS certified',
+      deliveryAvailable: true,
+      confirmedByRetailer: true,
+      photoUrl: 'https://firebasestorage.googleapis.com/v0/b/opg-marts.firebasestorage.app/o/p.jpg?alt=media',
+      photoUrls: ['https://firebasestorage.googleapis.com/v0/b/opg-marts.firebasestorage.app/o/p.jpg?alt=media'],
+      features: ['High durability'],
+      specifications: [{ label: 'Weight', value: '50 kg', confirmed: true }],
+      catalogPhotos: [
+        {
+          id: 'cp-1',
+          angleKey: 'studio-front',
+          label: 'Front View',
+          url: 'https://firebasestorage.googleapis.com/v0/b/opg-marts.firebasestorage.app/o/p.jpg?alt=media',
+          approved: true,
+          sourceType: 'original-upload',
+        },
+      ],
+      variants: [
+        {
+          id: 'var-1',
+          label: '50kg Bag',
+          saleRate: 395,
+          basePrice: 395,
+          gstAmount: 110.6,
+          finalPrice: 505.6,
+          stock: 40,
+        },
+      ],
+    },
+    'create',
+    ownerUid
+  );
+
+  // Exact scenario from production diagnostic MUST pass
+  assert.deepEqual(
+    evalCreateRule({
+      authUid: ownerUid,
+      provider: 'google.com',
+      shopDoc: { ownerUid, kycStatus: 'verified', verified: true, accountStatus: 'active' },
+      payload,
+    }),
+    { ok: true, reason: 'ok' }
+  );
+
+  // Negative scenarios MUST fail
+  assert.equal(
+    evalCreateRule({
+      authUid: ownerUid,
+      shopDoc: { ownerUid: `${ownerUid} `, kycStatus: 'verified', verified: true, accountStatus: 'active' },
+      payload,
+    }).reason,
+    'shop_ownerUid_exact',
+    'Trailing whitespace in shop.ownerUid must be detected as exact-match mismatch'
+  );
+  assert.equal(
+    evalCreateRule({
+      authUid: ownerUid,
+      shopDoc: { ownerUid, kycStatus: 'pending', verified: 'true', accountStatus: 'active' },
+      payload,
+    }).reason,
+    'shop_status',
+    'String "true" instead of boolean true must not pass verified == true'
+  );
+  assert.equal(
+    evalCreateRule({
+      authUid: 'otherUserUid',
+      shopDoc: { ownerUid, kycStatus: 'verified', verified: true, accountStatus: 'active' },
+      payload,
+    }).reason,
+    'payload_ownerUid'
+  );
+  assert.equal(
+    evalCreateRule({
+      authUid: ownerUid,
+      shopDoc: { ownerUid, kycStatus: 'verified', verified: true, accountStatus: 'active' },
+      payload: { ...payload, unexpectedField: 123 },
+    }).ok,
+    false
+  );
+  assert.equal(
+    evalCreateRule({
+      authUid: ownerUid,
+      shopDoc: { ownerUid, kycStatus: 'verified', verified: true, accountStatus: 'active' },
+      payload: { ...payload, shopId: 'other-shop' },
+    }).ok,
+    false
+  );
+
+  // Verify rawOwnerMatch & verified type diagnostic are exposed in firestoreService.ts
+  const fsSvc = fs.readFileSync(path.resolve(process.cwd(), 'src/services/firestoreService.ts'), 'utf8');
+  assert.match(fsSvc, /rawOwnerMatch=/);
+  assert.match(fsSvc, /verifiedType/);
+});
+
 
