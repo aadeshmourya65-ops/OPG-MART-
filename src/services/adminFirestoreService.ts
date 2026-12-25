@@ -203,8 +203,31 @@ export async function adminUpdateShopModeration(
       }
     }
 
+    let tokenRefreshAttempted = false;
     await executeFirestoreWithRetry(
-      () => updateDoc(shopRef, updateBody),
+      async () => {
+        try {
+          await updateDoc(shopRef, updateBody);
+        } catch (writeErr) {
+          const code = extractFirestoreErrorCode(writeErr);
+          const msg = writeErr instanceof Error ? writeErr.message : String(writeErr ?? '');
+          const isPermDenied =
+            code === 'permission-denied' ||
+            msg.toLowerCase().includes('permission-denied') ||
+            msg.toLowerCase().includes('missing or insufficient permissions');
+          if (isPermDenied && !tokenRefreshAttempted && auth.currentUser) {
+            tokenRefreshAttempted = true;
+            try {
+              await auth.currentUser.getIdToken(true);
+            } catch {
+              // Fall through to retry/original error handling
+            }
+            await updateDoc(shopRef, updateBody);
+            return;
+          }
+          throw writeErr;
+        }
+      },
       {
         operationKey: `adminShopMod:${safeShopId}`,
         requireAuth: true,
@@ -308,7 +331,57 @@ export async function adminUpdateShopModeration(
       });
     }
   } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, path);
+    let errorToReport: unknown = err;
+    const code = extractFirestoreErrorCode(err);
+    const msg = err instanceof Error ? err.message : String(err ?? '');
+    if (
+      code === 'permission-denied' ||
+      msg.toLowerCase().includes('permission-denied') ||
+      msg.toLowerCase().includes('missing or insufficient permissions')
+    ) {
+      let tokenInfo: Record<string, unknown> = {};
+      try {
+        if (auth.currentUser) {
+          const idToken = await auth.currentUser.getIdTokenResult(false);
+          const tokenEmail = typeof idToken.claims.email === 'string' ? idToken.claims.email : '';
+          tokenInfo = {
+            signInProvider: idToken.signInProvider ?? null,
+            tokenEmailVerified: idToken.claims.email_verified === true,
+            tokenHasEmail: Boolean(tokenEmail),
+            tokenEmailMatchesAdmin: tokenEmail.toLowerCase() === 'aadeshmourya65@gmail.com',
+          };
+        }
+      } catch {
+        tokenInfo = { unreadable: true };
+      }
+      let existingMeta: Record<string, unknown> = {};
+      try {
+        const snap = await getDocFromServer(doc(db, 'shops', safeShopId));
+        const d = snap.exists() ? (snap.data() || {}) : {};
+        existingMeta = {
+          exists: snap.exists(),
+          hasId: Boolean(d.id),
+          idMatchesPath: d.id === safeShopId,
+          hasOwnerUid: Boolean(d.ownerUid),
+          ownerMatch: d.ownerUid === auth.currentUser?.uid,
+          kycStatus: d.kycStatus ?? null,
+          verifiedType: typeof d.verified,
+          accountStatus: d.accountStatus ?? null,
+          createdAtIsTs: isFirestoreTimestampLike(d.createdAt),
+        };
+      } catch {
+        existingMeta = { unreadable: true };
+      }
+      const diag = `fn=adminUpdateShopModeration, provider=${String(tokenInfo.signInProvider ?? 'unknown')}, tokEmailVerified=${String(tokenInfo.tokenEmailVerified ?? 'unknown')}, tokAdminMatch=${String(tokenInfo.tokenEmailMatchesAdmin ?? 'unknown')}, ownerMatch=${String(existingMeta.ownerMatch ?? 'unknown')}, kyc=${JSON.stringify(existingMeta.kycStatus ?? null)}, verType=${String(existingMeta.verifiedType ?? 'unknown')}, acc=${JSON.stringify(existingMeta.accountStatus ?? null)}, createdAtIsTs=${String(existingMeta.createdAtIsTs ?? 'unknown')}`;
+      console.warn('[OPM Shop Update Permission Diagnostic]', {
+        path,
+        authUid: auth.currentUser?.uid ?? null,
+        tokenInfo,
+        existingMeta,
+      });
+      errorToReport = new Error(`permission-denied: Shop update denied by Firestore rules [${diag}].`);
+    }
+    handleFirestoreError(errorToReport, OperationType.UPDATE, path);
   }
 }
 

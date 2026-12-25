@@ -1061,7 +1061,8 @@ export function formatFirestorePermissionError(
       lowerReason.includes('shop profile') ||
       lowerReason.includes('does not exist in firestore') ||
       lowerReason.includes('shop status is approved/active') ||
-      lowerReason.includes('admin write denied by firestore rules');
+      lowerReason.includes('admin write denied by firestore rules') ||
+      lowerReason.includes('shop update denied by firestore rules');
     const detailSuffix = hasSpecificReason && cleanedReason ? ` ${cleanedReason}` : '';
     return `Database permission denied${target}.${detailSuffix || ' Please verify you are signed in with the authorized shop/account owner and try again.'}`;
   }

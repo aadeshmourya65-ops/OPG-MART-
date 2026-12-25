@@ -413,4 +413,247 @@ test('6. Regression: exact shop-1798184724374 / mat-my2p2dhv-3-5651f4a21e41 CREA
   assert.match(fsSvc, /verifiedType/);
 });
 
+test('7. Regression: shops/shop-1798202006242 update permissions for Admin, Verified Owner, Pending KYC Owner & Unauthorized User', () => {
+  const rules = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+  const shopMatch = rules.match(/match \/shops\/\{shopId\} \{([\s\S]*?)\n      match \/materials\/\{materialId\}/);
+  assert.ok(shopMatch);
+  const updateMatch = shopMatch[1].match(/allow update:([\s\S]*?)\n      allow delete:/);
+  assert.ok(updateMatch);
+  const updateRule = updateMatch[1];
+
+  // Trusted Admin branch MUST precede Owner branch so Admin is never tripped by owner KYC/status or isValidShop()
+  const adminIdx = updateRule.indexOf('isAdmin()');
+  const ownerIdx = updateRule.indexOf("('ownerUid' in existing())");
+  assert.ok(adminIdx > 0 && ownerIdx > adminIdx, 'isAdmin() branch must run before Owner branch on shops/{shopId} update');
+
+  // Sensitive fields explicitly locked in Owner branch
+  assert.match(
+    updateRule,
+    /!incoming\(\)\.diff\(existing\(\)\)\.affectedKeys\(\)\.hasAny\(\['ownerUid', 'verified', 'accountStatus', 'adminNote', 'rating', 'reviewCount'\]\)/
+  );
+  // Owner branch allows legacy missing verified doc safely while still locking verified
+  assert.match(updateRule, /!\('verified' in existing\(\)\) \|\| incoming\(\)\.verified == existing\(\)\.verified/);
+
+  // saveShop must NOT re-attach already-valid createdAt or kycStatus on owner update
+  const fsSvc = fs.readFileSync(path.resolve(process.cwd(), 'src/services/firestoreService.ts'), 'utf8');
+  assert.equal(/updateBody\.createdAt = existingData\.createdAt;/.test(fsSvc), false, 'saveShop must omit unchanged createdAt');
+  assert.equal(/updateBody\.kycStatus = existingData\.kycStatus;/.test(fsSvc), false, 'saveShop must omit unchanged kycStatus');
+
+  // Rule mirror evaluator matching firestore.rules match /shops/{shopId} allow update
+  const SHOP_ID = 'shop-1798202006242';
+  const ADMIN_UID = 'WqmJSog1jPNEEsxg0AasYw2maG72';
+  const ADMIN_EMAIL = 'aadeshmourya65@gmail.com';
+  const OWNER_UID = 'retailerOwnerUid_7788';
+  const OTHER_UID = 'otherUserUid_9900';
+
+  const OWNER_ALLOWED_AFFECTED = new Set([
+    'id', 'name', 'handle', 'ownerName', 'shopType', 'ownerPhoto', 'shopPhoto', 'bio',
+    'lat', 'lng', 'address', 'villageLocality', 'town', 'city', 'tehsil',
+    'district', 'state', 'pincode', 'country', 'locationSource', 'gstNumber',
+    'panNumber', 'upiId', 'contact', 'inStock', 'coverageAreaKm',
+    'deliveryBaseFee', 'deliveryBaseKm', 'deliveryExtraPerKm',
+    'fare5Km', 'fare10Km', 'fare15Km', 'rentalEnabled',
+    'minCharge', 'maxCharge', 'loadingChargeEnabled', 'loadingCharge',
+    'unloadingChargeEnabled', 'unloadingCharge', 'returnChargeEnabled',
+    'returnCharge', 'kycStatus', 'createdAt', 'updatedAt',
+  ]);
+  const ADMIN_ALLOWED_AFFECTED = new Set([
+    ...SHOP_ALLOWED_KEYS,
+  ]);
+  const PROTECTED_OWNER_FIELDS = new Set([
+    'ownerUid', 'ownerId', 'verified', 'accountStatus', 'adminNote',
+    'approvalStatus', 'role', 'isAdmin', 'rating', 'reviewCount',
+  ]);
+
+  const evalShopUpdate = (params: {
+    auth: { uid: string; email?: string; emailVerified?: boolean; provider?: string; inAdminsCol?: boolean; userRoleClaim?: string } | null;
+    existingDoc: Record<string, unknown>;
+    patch: Record<string, unknown>;
+  }): { allowed: boolean; branch?: 'admin' | 'owner'; reason: string } => {
+    if (!params.auth || !params.auth.uid || params.auth.provider === 'anonymous') {
+      return { allowed: false, reason: 'unauthenticated' };
+    }
+    if (!/^[a-zA-Z0-9_\-]+$/.test(SHOP_ID)) return { allowed: false, reason: 'invalid_shop_id' };
+    if (params.patch.updatedAt !== '__SERVER_TIME__') return { allowed: false, reason: 'updatedAt_must_be_server_time' };
+
+    const incoming: Record<string, unknown> = { ...params.existingDoc, ...params.patch };
+    const affectedKeys = Object.keys(params.patch).filter((k) => params.patch[k] !== params.existingDoc[k]);
+
+    // Trusted Admin check: token-verified bootstrap email OR admins/{uid} doc (NEVER frontend role!)
+    const isBootstrappedAdmin =
+      params.auth.emailVerified === true &&
+      typeof params.auth.email === 'string' &&
+      params.auth.email.toLowerCase() === ADMIN_EMAIL;
+    const isAdmin = isBootstrappedAdmin || params.auth.inAdminsCol === true;
+
+    if (isAdmin) {
+      if (affectedKeys.some((k) => !ADMIN_ALLOWED_AFFECTED.has(k))) return { allowed: false, reason: 'admin_disallowed_key' };
+      if (affectedKeys.includes('id') && incoming.id !== SHOP_ID) return { allowed: false, reason: 'admin_id_mismatch' };
+      if (affectedKeys.includes('verified') && typeof incoming.verified !== 'boolean') return { allowed: false, reason: 'admin_verified_type' };
+      if (affectedKeys.includes('kycStatus') && !['verified', 'pending', 'rejected'].includes(String(incoming.kycStatus))) {
+        return { allowed: false, reason: 'admin_kyc_enum' };
+      }
+      if (affectedKeys.includes('accountStatus') && !['active', 'deactivated', 'suspended'].includes(String(incoming.accountStatus))) {
+        return { allowed: false, reason: 'admin_account_enum' };
+      }
+      if (affectedKeys.includes('adminNote') && (typeof incoming.adminNote !== 'string' || incoming.adminNote.length > 300)) {
+        return { allowed: false, reason: 'admin_note_invalid' };
+      }
+      if (affectedKeys.includes('createdAt') && params.existingDoc.createdAt === '__TIMESTAMP__') {
+        return { allowed: false, reason: 'admin_createdAt_immutable' };
+      }
+      return { allowed: true, branch: 'admin', reason: 'ok' };
+    }
+
+    // Owner branch
+    if (params.existingDoc.ownerUid !== params.auth.uid) return { allowed: false, reason: 'not_owner_or_admin' };
+    if ('accountStatus' in params.existingDoc && params.existingDoc.accountStatus !== 'active') {
+      return { allowed: false, reason: 'owner_account_not_active' };
+    }
+    if (affectedKeys.some((k) => PROTECTED_OWNER_FIELDS.has(k))) return { allowed: false, reason: 'owner_protected_field' };
+    if (affectedKeys.some((k) => !OWNER_ALLOWED_AFFECTED.has(k))) return { allowed: false, reason: 'owner_disallowed_key' };
+    if ('verified' in params.existingDoc && incoming.verified !== params.existingDoc.verified) {
+      return { allowed: false, reason: 'owner_verified_immutable' };
+    }
+    if ('kycStatus' in params.existingDoc && incoming.kycStatus !== params.existingDoc.kycStatus) {
+      return { allowed: false, reason: 'owner_kyc_immutable' };
+    }
+    if (!('kycStatus' in params.existingDoc) && 'kycStatus' in params.patch) {
+      const expected = params.existingDoc.verified === true ? 'verified' : 'pending';
+      if (incoming.kycStatus !== expected) return { allowed: false, reason: 'owner_kyc_backfill_mismatch' };
+    }
+    if ('id' in params.existingDoc && affectedKeys.includes('id')) return { allowed: false, reason: 'owner_id_immutable' };
+    return { allowed: true, branch: 'owner', reason: 'ok' };
+  };
+
+  const pendingShopDoc: Record<string, unknown> = {
+    id: SHOP_ID,
+    ownerUid: OWNER_UID,
+    name: 'Shree Balaji Traders',
+    verified: false,
+    kycStatus: 'pending',
+    accountStatus: 'active',
+    inStock: false,
+    createdAt: '__TIMESTAMP__',
+  };
+  const verifiedShopDoc: Record<string, unknown> = {
+    ...pendingShopDoc,
+    verified: true,
+    kycStatus: 'verified',
+    inStock: true,
+  };
+  const suspendedLegacyDoc: Record<string, unknown> = {
+    ownerUid: OWNER_UID, // missing id, missing createdAt, missing kycStatus
+    name: 'Legacy Shop',
+    verified: false,
+    accountStatus: 'suspended',
+  };
+
+  // 1. Authorized Admin (Google, verified email) can approve pending shop & repair/reactivate suspended legacy shop
+  assert.deepEqual(
+    evalShopUpdate({
+      auth: { uid: ADMIN_UID, email: ADMIN_EMAIL, emailVerified: true, provider: 'google.com' },
+      existingDoc: pendingShopDoc,
+      patch: { verified: true, kycStatus: 'verified', accountStatus: 'active', inStock: true, adminNote: '', updatedAt: '__SERVER_TIME__' },
+    }),
+    { allowed: true, branch: 'admin', reason: 'ok' }
+  );
+  assert.deepEqual(
+    evalShopUpdate({
+      auth: { uid: ADMIN_UID, email: ADMIN_EMAIL, emailVerified: true, provider: 'google.com' },
+      existingDoc: suspendedLegacyDoc,
+      patch: { id: SHOP_ID, createdAt: '__SERVER_TIME__', verified: true, kycStatus: 'verified', accountStatus: 'active', inStock: true, adminNote: '', updatedAt: '__SERVER_TIME__' },
+    }),
+    { allowed: true, branch: 'admin', reason: 'ok' }
+  );
+
+  // Admin email with emailVerified: false MUST be denied
+  assert.equal(
+    evalShopUpdate({
+      auth: { uid: ADMIN_UID, email: ADMIN_EMAIL, emailVerified: false, provider: 'google.com' },
+      existingDoc: pendingShopDoc,
+      patch: { verified: true, kycStatus: 'verified', updatedAt: '__SERVER_TIME__' },
+    }).allowed,
+    false
+  );
+
+  // 2. Verified Owner can update permitted shop profile fields, NOT sensitive fields
+  assert.deepEqual(
+    evalShopUpdate({
+      auth: { uid: OWNER_UID, provider: 'phone' },
+      existingDoc: verifiedShopDoc,
+      patch: { name: 'Shree Balaji Building Mart', contact: '+919876543210', updatedAt: '__SERVER_TIME__' },
+    }),
+    { allowed: true, branch: 'owner', reason: 'ok' }
+  );
+  for (const sensitivePatch of [
+    { ownerUid: OTHER_UID },
+    { ownerId: OTHER_UID },
+    { verified: false },
+    { kycStatus: 'pending' },
+    { accountStatus: 'suspended' },
+    { adminNote: 'self-cleared' },
+    { approvalStatus: 'approved' },
+    { role: 'admin' },
+    { isAdmin: true },
+    { rating: 5 },
+    { reviewCount: 999 },
+  ]) {
+    assert.equal(
+      evalShopUpdate({
+        auth: { uid: OWNER_UID, provider: 'phone' },
+        existingDoc: verifiedShopDoc,
+        patch: { ...sensitivePatch, updatedAt: '__SERVER_TIME__' },
+      }).allowed,
+      false,
+      `Verified owner must NOT modify sensitive field: ${Object.keys(sensitivePatch).join(',')}`
+    );
+  }
+
+  // 3. Pending KYC Owner can update own shop info, NOT self-approve
+  assert.deepEqual(
+    evalShopUpdate({
+      auth: { uid: OWNER_UID, provider: 'phone' },
+      existingDoc: pendingShopDoc,
+      patch: { address: 'Plot 21, Main Road', city: 'Bareilly', updatedAt: '__SERVER_TIME__' },
+    }),
+    { allowed: true, branch: 'owner', reason: 'ok' }
+  );
+  assert.equal(
+    evalShopUpdate({
+      auth: { uid: OWNER_UID, provider: 'phone' },
+      existingDoc: pendingShopDoc,
+      patch: { verified: true, kycStatus: 'verified', updatedAt: '__SERVER_TIME__' },
+    }).allowed,
+    false
+  );
+
+  // 4. Unauthorized user (wrong UID / spoofed frontend role / anonymous / suspended owner) MUST be denied
+  assert.equal(
+    evalShopUpdate({
+      auth: { uid: OTHER_UID, email: 'attacker@example.com', emailVerified: true, provider: 'google.com', userRoleClaim: 'admin' },
+      existingDoc: pendingShopDoc,
+      patch: { verified: true, updatedAt: '__SERVER_TIME__' },
+    }).allowed,
+    false
+  );
+  assert.equal(
+    evalShopUpdate({
+      auth: { uid: OWNER_UID, provider: 'anonymous' },
+      existingDoc: verifiedShopDoc,
+      patch: { name: 'Anon Edit', updatedAt: '__SERVER_TIME__' },
+    }).allowed,
+    false
+  );
+  assert.equal(
+    evalShopUpdate({
+      auth: { uid: OWNER_UID, provider: 'phone' },
+      existingDoc: suspendedLegacyDoc,
+      patch: { name: 'Suspended Edit', updatedAt: '__SERVER_TIME__' },
+    }).allowed,
+    false
+  );
+});
+
+
 

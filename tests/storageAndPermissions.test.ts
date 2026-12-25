@@ -205,7 +205,7 @@ test('5. firestore.rules safely backfills missing createdAt/kycStatus on legacy 
 
   assert.match(
     rules,
-    /\!\('kycStatus' in existing\(\)\) && incoming\(\)\.kycStatus == \(existing\(\)\.verified == true \? 'verified' : 'pending'\)/
+    /\!\('kycStatus' in existing\(\)\) && incoming\(\)\.kycStatus == \(existing\(\)\.(?:verified|get\('verified', false\)) == true \? 'verified' : 'pending'\)/
   );
   assert.match(
     rules,

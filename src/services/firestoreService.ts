@@ -21,6 +21,7 @@ import {
   Unsubscribe,
 } from 'firebase/firestore';
 import {
+  ADMIN_EMAIL,
   auth,
   db,
   executeFirestoreWithRetry,
@@ -1096,13 +1097,9 @@ export async function saveShop(
               beforeShopUpdatedAtMicros = getFirestoreTimestampMicros(existingData.updatedAt);
               if (!isFirestoreTimestampLike(existingData.createdAt)) {
                 updateBody.createdAt = serverTimestamp();
-              } else {
-                updateBody.createdAt = existingData.createdAt;
               }
               if (!existingData.kycStatus) {
                 updateBody.kycStatus = existingData.verified === true ? 'verified' : 'pending';
-              } else {
-                updateBody.kycStatus = existingData.kycStatus;
               }
               await updateDoc(ref, updateBody);
               return;
@@ -1135,13 +1132,9 @@ export async function saveShop(
             }
             if (!isFirestoreTimestampLike(existingData.createdAt)) {
               updateBody.createdAt = serverTimestamp();
-            } else {
-              updateBody.createdAt = existingData.createdAt;
             }
             if (!existingData.kycStatus) {
               updateBody.kycStatus = existingData.verified === true ? 'verified' : 'pending';
-            } else {
-              updateBody.kycStatus = existingData.kycStatus;
             }
           }
           await updateDoc(ref, updateBody);
@@ -1371,6 +1364,7 @@ export async function adminToggleShopKyc(
 ) {
   const safeShopId = cleanId(shopId);
   const path = `shops/${safeShopId}`;
+  let attemptedKeys: string[] = [];
   try {
     const shopRef = doc(db, 'shops', safeShopId);
     const updateBody: Record<string, unknown> = {
@@ -1388,8 +1382,26 @@ export async function adminToggleShopKyc(
         updateBody.createdAt = serverTimestamp();
       }
     }
+    attemptedKeys = Object.keys(updateBody);
+    let tokenRefreshAttempted = false;
     await executeFirestoreWithRetry(
-      () => updateDoc(shopRef, updateBody),
+      async () => {
+        try {
+          await updateDoc(shopRef, updateBody);
+        } catch (writeErr) {
+          if (isFirestorePermissionDeniedError(writeErr) && !tokenRefreshAttempted && auth.currentUser) {
+            tokenRefreshAttempted = true;
+            try {
+              await auth.currentUser.getIdToken(true);
+            } catch {
+              // Ignore refresh failure and surface original error
+            }
+            await updateDoc(shopRef, updateBody);
+            return;
+          }
+          throw writeErr;
+        }
+      },
       {
         operationKey: `adminToggleShopKyc:${safeShopId}`,
         requireAuth: true,
@@ -1399,7 +1411,27 @@ export async function adminToggleShopKyc(
       }
     );
   } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, path);
+    let errorToReport: unknown = err;
+    if (isFirestorePermissionDeniedError(err)) {
+      let tokEmailVerified: unknown = 'unknown';
+      let tokAdminMatch: unknown = 'unknown';
+      let signInProvider: unknown = 'unknown';
+      try {
+        if (auth.currentUser) {
+          const tok = await auth.currentUser.getIdTokenResult(false);
+          const email = typeof tok.claims.email === 'string' ? tok.claims.email : '';
+          tokEmailVerified = tok.claims.email_verified === true;
+          tokAdminMatch = email.toLowerCase() === ADMIN_EMAIL.toLowerCase();
+          signInProvider = tok.signInProvider ?? 'unknown';
+        }
+      } catch {
+        // Ignore token inspection error
+      }
+      errorToReport = new Error(
+        `permission-denied: Shop update denied by Firestore rules [fn=adminToggleShopKyc, provider=${String(signInProvider)}, tokEmailVerified=${String(tokEmailVerified)}, tokAdminMatch=${String(tokAdminMatch)}, keys=${attemptedKeys.join('|')}].`
+      );
+    }
+    handleFirestoreError(errorToReport, OperationType.UPDATE, path);
   }
 }
 

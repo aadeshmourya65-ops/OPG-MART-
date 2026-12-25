@@ -896,37 +896,6 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           (
-            ('ownerUid' in existing())
-            && existing().ownerUid == request.auth.uid
-            && isValidShop(incoming())
-            && ('id' in existing() ? incoming().id == existing().id : incoming().id == shopId)
-            && (!incoming().diff(existing()).affectedKeys().hasAny(['id']) || !('id' in existing()))
-            && incoming().ownerUid == existing().ownerUid
-            && (
-              ('createdAt' in existing() && existing().createdAt is timestamp && incoming().createdAt == existing().createdAt)
-              || ((!('createdAt' in existing()) || !(existing().createdAt is timestamp)) && incoming().createdAt == request.time)
-            )
-            && incoming().verified == existing().verified
-            && (
-              ('kycStatus' in existing() && incoming().kycStatus == existing().kycStatus)
-              || (!('kycStatus' in existing()) && incoming().kycStatus == (existing().verified == true ? 'verified' : 'pending'))
-            )
-            && (!('accountStatus' in existing()) || existing().accountStatus == 'active')
-            && (!('rating' in existing()) || incoming().rating == existing().rating)
-            && (!('reviewCount' in existing()) || incoming().reviewCount == existing().reviewCount)
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'id', 'name', 'handle', 'ownerName', 'shopType', 'ownerPhoto', 'shopPhoto', 'bio',
-              'lat', 'lng', 'address', 'villageLocality', 'town', 'city', 'tehsil',
-              'district', 'state', 'pincode', 'country', 'locationSource', 'gstNumber',
-              'panNumber', 'upiId', 'contact', 'inStock', 'coverageAreaKm',
-              'deliveryBaseFee', 'deliveryBaseKm', 'deliveryExtraPerKm',
-              'fare5Km', 'fare10Km', 'fare15Km', 'rentalEnabled',
-              'minCharge', 'maxCharge', 'loadingChargeEnabled', 'loadingCharge',
-              'unloadingChargeEnabled', 'unloadingCharge', 'returnChargeEnabled',
-              'returnCharge', 'kycStatus', 'createdAt', 'updatedAt'
-            ])
-          )
-          || (
             isAdmin()
             && (!incoming().diff(existing()).affectedKeys().hasAny(['id']) || incoming().id == shopId)
             && (!incoming().diff(existing()).affectedKeys().hasAny(['ownerUid']) || isValidId(incoming().ownerUid))
@@ -947,6 +916,38 @@ service cloud.firestore {
               'minCharge', 'maxCharge', 'loadingChargeEnabled', 'loadingCharge',
               'unloadingChargeEnabled', 'unloadingCharge', 'returnChargeEnabled',
               'returnCharge', 'createdAt', 'updatedAt'
+            ])
+          )
+          || (
+            ('ownerUid' in existing())
+            && existing().ownerUid == request.auth.uid
+            && isValidShop(incoming())
+            && ('id' in existing() ? incoming().id == existing().id : incoming().id == shopId)
+            && (!incoming().diff(existing()).affectedKeys().hasAny(['id']) || !('id' in existing()))
+            && incoming().ownerUid == existing().ownerUid
+            && (
+              ('createdAt' in existing() && existing().createdAt is timestamp && incoming().createdAt == existing().createdAt)
+              || ((!('createdAt' in existing()) || !(existing().createdAt is timestamp)) && incoming().createdAt == request.time)
+            )
+            && (!('verified' in existing()) || incoming().verified == existing().verified)
+            && !incoming().diff(existing()).affectedKeys().hasAny(['ownerUid', 'verified', 'accountStatus', 'adminNote', 'rating', 'reviewCount'])
+            && (
+              ('kycStatus' in existing() && incoming().kycStatus == existing().kycStatus)
+              || (!('kycStatus' in existing()) && incoming().kycStatus == (existing().get('verified', false) == true ? 'verified' : 'pending'))
+            )
+            && (!('accountStatus' in existing()) || existing().accountStatus == 'active')
+            && (!('rating' in existing()) || incoming().rating == existing().rating)
+            && (!('reviewCount' in existing()) || incoming().reviewCount == existing().reviewCount)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'id', 'name', 'handle', 'ownerName', 'shopType', 'ownerPhoto', 'shopPhoto', 'bio',
+              'lat', 'lng', 'address', 'villageLocality', 'town', 'city', 'tehsil',
+              'district', 'state', 'pincode', 'country', 'locationSource', 'gstNumber',
+              'panNumber', 'upiId', 'contact', 'inStock', 'coverageAreaKm',
+              'deliveryBaseFee', 'deliveryBaseKm', 'deliveryExtraPerKm',
+              'fare5Km', 'fare10Km', 'fare15Km', 'rentalEnabled',
+              'minCharge', 'maxCharge', 'loadingChargeEnabled', 'loadingCharge',
+              'unloadingChargeEnabled', 'unloadingCharge', 'returnChargeEnabled',
+              'returnCharge', 'kycStatus', 'createdAt', 'updatedAt'
             ])
           )
         );
