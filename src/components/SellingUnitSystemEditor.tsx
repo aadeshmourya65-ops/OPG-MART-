@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowLeftRight,
   ChevronDown,
@@ -8,16 +9,20 @@ import {
   Scale,
   Search,
   Trash2,
-  Check,
+  X,
   AlertCircle,
 } from 'lucide-react';
 import type { LanguageCode } from '../i18n';
 import {
+  type BusinessUnitCategory,
   type CustomUnitDefinition,
   type ProductSellingUnitOption,
   type ProductUnitConfig,
   type UnitDimension,
+  ALL_BUSINESS_UNIT_CATEGORIES,
+  BUSINESS_UNIT_CATEGORY_HI,
   UNIT_DIMENSION_META,
+  buildSellingUnitDocId,
   calculateSellingUnitPricing,
   canonicalizeUnitCode,
   computeInventoryBreakdown,
@@ -30,66 +35,349 @@ import {
   mergeUniqueUnits,
   resolveBusinessUnitCategory,
   searchUnits,
+  suggestUnitsForOtherCategory,
+  upsertDynamicSellingUnitLocal,
   validateCustomUnit,
 } from '../utils/unitSystem';
+import { saveCustomUnitToFirestore } from '../services/unitFirestoreService';
 
 interface SearchableUnitPickerProps {
   value: string;
   onChange: (unitCode: string) => void;
   category?: string;
+  productName?: string;
   customUnits?: CustomUnitDefinition[];
   language: LanguageCode;
   placeholder?: string;
   compact?: boolean;
   label?: string;
   id?: string;
+  notice?: string | null;
+  registryVersion?: number;
 }
 
 /**
- * Compact mobile-friendly searchable unit selector with EN/HI labels,
- * category suggestions, dimension filtering, and zero duplicate units.
+ * Mobile-app-style full-screen bottom-sheet unit selector modal with dimmed backdrop,
+ * search bar, category/dimension filter tabs, wide single-row list items with thin
+ * horizontal dividers, large readable unit labels, and circular radio buttons.
  */
 export const SearchableUnitPicker: React.FC<SearchableUnitPickerProps> = ({
   value,
   onChange,
   category,
+  productName,
   customUnits,
   language,
   placeholder,
   compact = false,
   label,
   id,
+  notice,
+  registryVersion = 0,
 }) => {
   const isHi = language === 'hi';
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [dimension, setDimension] = useState<UnitDimension | 'all'>('all');
+  const [modalCategoryFilter, setModalCategoryFilter] = useState<BusinessUnitCategory | 'all'>('all');
 
   const resolvedCategory = useMemo(() => resolveBusinessUnitCategory(category), [category]);
-  const suggestedUnits = useMemo(
-    () => getUnitsForCategory(category, customUnits),
-    [category, customUnits]
-  );
+  const resolvedCategoryLabel = isHi
+    ? BUSINESS_UNIT_CATEGORY_HI[resolvedCategory] || resolvedCategory
+    : resolvedCategory;
+  const isStrictCategory = resolvedCategory !== 'Other';
 
-  const filteredUnits = useMemo(
-    () =>
-      searchUnits(query, {
-        category,
-        dimension,
-        customUnits,
-      }),
-    [query, category, dimension, customUnits]
-  );
+  // Reset transient modal filters each time the sheet opens
+  useEffect(() => {
+    if (!open) return;
+    setQuery('');
+    setDimension('all');
+    setModalCategoryFilter('all');
+  }, [open]);
 
-  const currentCanonical = canonicalizeUnitCode(value, customUnits);
-  const currentLabel = getMasterUnitLabel(currentCanonical, language, customUnits);
-  const currentShort = getUnitShortCode(currentCanonical, customUnits);
+  // Close on Escape and lock background scrolling while modal is open
+  useEffect(() => {
+    if (!open) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open]);
+
+  const effectiveModalCategory = isStrictCategory
+    ? category
+    : modalCategoryFilter === 'all'
+    ? 'Other'
+    : modalCategoryFilter;
+
+  const { suggestedUnits, detectedOtherCategory } = useMemo(() => {
+    void registryVersion;
+    if (!isStrictCategory && modalCategoryFilter === 'all') {
+      const smart = suggestUnitsForOtherCategory(productName, customUnits);
+      return {
+        suggestedUnits: smart.units,
+        detectedOtherCategory: smart.detectedCategory,
+      };
+    }
+    return {
+      suggestedUnits: getUnitsForCategory(effectiveModalCategory, customUnits),
+      detectedOtherCategory: 'Other' as const,
+    };
+  }, [effectiveModalCategory, customUnits, isStrictCategory, modalCategoryFilter, productName, registryVersion]);
+
+  // Only show dimension tabs that actually contain units in the active scope
+  const availableDimensions = useMemo(() => {
+    const present = new Set<UnitDimension>(suggestedUnits.map((u) => u.dimension));
+    return (Object.keys(UNIT_DIMENSION_META) as UnitDimension[]).filter((d) => present.has(d));
+  }, [suggestedUnits]);
+
+  const activeDimension =
+    dimension === 'all' || availableDimensions.includes(dimension) ? dimension : 'all';
+
+  const filteredUnits = useMemo(() => {
+    void registryVersion;
+    const list = searchUnits(query, {
+      category: effectiveModalCategory,
+      productName,
+      dimension: activeDimension,
+      customUnits,
+      strictCategoryFilter: isStrictCategory || modalCategoryFilter !== 'all',
+    });
+    return list;
+  }, [query, effectiveModalCategory, productName, activeDimension, customUnits, isStrictCategory, modalCategoryFilter, registryVersion]);
+
+  const hasValue = Boolean(String(value || '').trim());
+  const currentCanonical = hasValue ? canonicalizeUnitCode(value, customUnits) : '';
+  const currentLabel = hasValue ? getMasterUnitLabel(currentCanonical, language, customUnits) : '';
+  const currentShort = hasValue ? getUnitShortCode(currentCanonical, customUnits) : '';
+  const needsSelection = !hasValue;
+
+  const emptyPlaceholder =
+    placeholder ||
+    (isHi
+      ? `${resolvedCategoryLabel} के लिए सही यूनिट चुनें...`
+      : `Select ${resolvedCategoryLabel} unit...`);
 
   const handleSelect = (code: string) => {
     onChange(code);
     setOpen(false);
     setQuery('');
   };
+
+  const modalCategories = useMemo(
+    () => ALL_BUSINESS_UNIT_CATEGORIES.filter((c) => c !== 'Other'),
+    []
+  );
+
+  const modalContent =
+    open && typeof document !== 'undefined'
+      ? createPortal(
+          <div
+            className="fixed inset-0 z-[120] bg-slate-950/60 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label={isHi ? 'बिक्री यूनिट चुनें' : 'Select Selling Unit'}
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setOpen(false);
+            }}
+          >
+            <div className="w-full sm:max-w-lg h-[92dvh] sm:h-[85vh] max-h-[92dvh] bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl flex flex-col overflow-hidden">
+              {/* Mobile Bottom-Sheet Drag Handle */}
+              <div className="flex justify-center pt-2.5 pb-1 sm:hidden shrink-0">
+                <div className="w-10 h-1.5 rounded-full bg-slate-300" />
+              </div>
+
+              {/* Header */}
+              <div className="px-5 pt-2 sm:pt-4 pb-3 border-b border-slate-200 flex items-center justify-between gap-3 shrink-0">
+                <div className="min-w-0">
+                  <h3 className="text-lg font-extrabold text-slate-900 leading-tight truncate">
+                    {label || (isHi ? 'बिक्री यूनिट चुनें' : 'Select Selling Unit')}
+                  </h3>
+                  <p className="text-xs font-semibold text-slate-500 mt-0.5 truncate">
+                    {isStrictCategory
+                      ? isHi
+                        ? `${resolvedCategoryLabel} श्रेणी · ${filteredUnits.length} यूनिट`
+                        : `${resolvedCategoryLabel} · ${filteredUnits.length} units`
+                      : modalCategoryFilter !== 'all'
+                      ? isHi
+                        ? `${BUSINESS_UNIT_CATEGORY_HI[modalCategoryFilter]} · ${filteredUnits.length} यूनिट`
+                        : `${modalCategoryFilter} · ${filteredUnits.length} units`
+                      : detectedOtherCategory !== 'Other'
+                      ? isHi
+                        ? `सुझाव: ${BUSINESS_UNIT_CATEGORY_HI[detectedOtherCategory]} · कुल ${filteredUnits.length} यूनिट`
+                        : `Suggested: ${detectedOtherCategory} · ${filteredUnits.length} units`
+                      : isHi
+                      ? `सभी श्रेणियाँ · ${filteredUnits.length} यूनिट`
+                      : `All categories · ${filteredUnits.length} units`}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setOpen(false)}
+                  aria-label={isHi ? 'बंद करें' : 'Close'}
+                  className="w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {/* Search Bar & Filter Tabs */}
+              <div className="px-5 pt-3 pb-2.5 border-b border-slate-200 bg-white space-y-2.5 shrink-0">
+                <div className="relative">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    placeholder={
+                      isHi
+                        ? 'यूनिट खोजें (Kg, Gram, Litre, Piece, Strip...)'
+                        : 'Search unit (Kg, Gram, Litre, Piece, Strip...)'
+                    }
+                    className="w-full min-h-[44px] pl-10 pr-10 rounded-xl border border-slate-300 bg-slate-50 text-sm font-semibold text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#1565C0] focus:ring-2 focus:ring-[#1565C0]/15 focus:bg-white"
+                  />
+                  {query && (
+                    <button
+                      type="button"
+                      onClick={() => setQuery('')}
+                      aria-label={isHi ? 'खोज साफ़ करें' : 'Clear search'}
+                      className="w-7 h-7 rounded-full text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 absolute right-2 top-1/2 -translate-y-1/2 flex items-center justify-center cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+
+                {/* Category Filter Tabs (shown when browsing full `Other` library) */}
+                {!isStrictCategory && (
+                  <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
+                    <button
+                      type="button"
+                      onClick={() => setModalCategoryFilter('all')}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold shrink-0 border transition-colors cursor-pointer ${
+                        modalCategoryFilter === 'all'
+                          ? 'bg-[#1565C0] text-white border-[#1565C0]'
+                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {isHi ? 'सभी' : 'All'}
+                    </button>
+                    {modalCategories.map((cat) => (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => setModalCategoryFilter(cat)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold shrink-0 border transition-colors cursor-pointer ${
+                          modalCategoryFilter === cat
+                            ? 'bg-[#1565C0] text-white border-[#1565C0]'
+                            : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        {isHi ? BUSINESS_UNIT_CATEGORY_HI[cat] : cat}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {/* Dimension Filter Tabs (for specific category or narrow view) */}
+                {availableDimensions.length > 1 && (
+                  <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
+                    <button
+                      type="button"
+                      onClick={() => setDimension('all')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold shrink-0 border transition-colors cursor-pointer ${
+                        activeDimension === 'all'
+                          ? 'bg-slate-900 text-white border-slate-900'
+                          : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {isHi ? 'सभी माप' : 'All Types'}
+                    </button>
+                    {availableDimensions.map((dim) => (
+                      <button
+                        key={dim}
+                        type="button"
+                        onClick={() => setDimension(dim)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold shrink-0 border transition-colors cursor-pointer ${
+                          activeDimension === dim
+                            ? 'bg-slate-900 text-white border-slate-900'
+                            : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        {isHi ? UNIT_DIMENSION_META[dim].labelHi : UNIT_DIMENSION_META[dim].labelEn}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Wide Single-Row Radio List */}
+              <div className="flex-1 overflow-y-auto bg-white overscroll-contain">
+                {filteredUnits.length === 0 ? (
+                  <div className="px-5 py-16 text-center text-sm font-semibold text-slate-500">
+                    {isHi ? 'कोई मेल खाने वाली यूनिट नहीं मिली।' : 'No matching unit found.'}
+                  </div>
+                ) : (
+                  <div role="radiogroup" className="divide-y divide-slate-200 pb-6">
+                    {filteredUnits.map((u) => {
+                      const active =
+                        hasValue && u.code.toLowerCase() === currentCanonical.toLowerCase();
+                      const primaryText = isHi ? u.nameHi : u.name;
+                      const showShort =
+                        u.shortCode && u.shortCode.toLowerCase() !== primaryText.toLowerCase();
+                      return (
+                        <button
+                          key={u.code}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          onClick={() => handleSelect(u.code)}
+                          className={`w-full px-5 py-4 flex items-center justify-between gap-4 text-left transition-colors cursor-pointer active:bg-slate-100 ${
+                            active ? 'bg-[#EAF3FF]/60' : 'bg-white hover:bg-slate-50'
+                          }`}
+                        >
+                          <div className="min-w-0 flex items-baseline gap-2">
+                            <span
+                              className={`text-base leading-snug truncate ${
+                                active
+                                  ? 'font-extrabold text-[#0D47A1]'
+                                  : 'font-semibold text-slate-900'
+                              }`}
+                            >
+                              {primaryText}
+                              {showShort ? ` (${u.shortCode})` : ''}
+                            </span>
+                            <span className="text-xs font-medium text-slate-500 shrink-0">
+                              {isHi ? u.code : u.nameHi}
+                            </span>
+                          </div>
+                          <span
+                            aria-hidden="true"
+                            className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 transition-colors ${
+                              active ? 'border-[#1565C0] bg-white' : 'border-slate-300 bg-white'
+                            }`}
+                          >
+                            {active && (
+                              <span className="w-2.5 h-2.5 rounded-full bg-[#1565C0]" />
+                            )}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>,
+          document.body
+        )
+      : null;
 
   return (
     <div className="relative">
@@ -104,131 +392,40 @@ export const SearchableUnitPicker: React.FC<SearchableUnitPickerProps> = ({
       <button
         id={id}
         type="button"
-        onClick={() => setOpen((prev) => !prev)}
-        className={`w-full flex items-center justify-between gap-2 rounded-xl border bg-slate-50 text-left font-bold text-slate-900 transition-colors cursor-pointer ${
-          open ? 'border-[#1565C0] ring-2 ring-[#1565C0]/15 bg-white' : 'border-slate-300 hover:border-slate-400'
+        onClick={() => setOpen(true)}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        className={`w-full flex items-center justify-between gap-2 rounded-xl border text-left font-bold transition-colors cursor-pointer ${
+          open
+            ? 'border-[#1565C0] ring-2 ring-[#1565C0]/15 bg-white text-slate-900'
+            : needsSelection
+            ? 'border-amber-400 ring-2 ring-amber-200/70 bg-amber-50 text-amber-900 hover:border-amber-500'
+            : 'border-slate-300 bg-slate-50 text-slate-900 hover:border-slate-400'
         } ${compact ? 'min-h-[40px] px-2.5 text-xs' : 'min-h-[44px] px-3 text-sm'}`}
       >
         <span className="truncate flex items-center gap-1.5">
-          <span>{currentLabel}</span>
-          {currentShort.toLowerCase() !== currentLabel.toLowerCase() && (
-            <span className="text-[10px] font-semibold text-slate-500">({currentShort})</span>
+          {hasValue ? (
+            <>
+              <span>{currentLabel}</span>
+              {currentShort.toLowerCase() !== currentLabel.toLowerCase() && (
+                <span className="text-[10px] font-semibold text-slate-500">({currentShort})</span>
+              )}
+            </>
+          ) : (
+            <span className="text-amber-800 font-bold truncate">{emptyPlaceholder}</span>
           )}
         </span>
-        {open ? (
-          <ChevronUp className="w-4 h-4 text-slate-500 shrink-0" />
-        ) : (
-          <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" />
-        )}
+        <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" />
       </button>
 
-      {open && (
-        <div className="mt-1.5 rounded-2xl border border-slate-200 bg-white shadow-xl p-2.5 space-y-2 z-30 relative">
-          <div className="relative">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder={
-                placeholder || (isHi ? 'यूनिट खोजें (Kg, पैकेट, बॉक्स, लीटर...)' : 'Search unit (Kg, Box, Litre, Strip...)')
-              }
-              autoFocus
-              className="w-full min-h-[38px] pl-8 pr-3 rounded-xl border border-slate-300 bg-slate-50 text-xs font-semibold text-slate-900 focus:outline-none focus:border-[#1565C0] focus:bg-white"
-            />
-          </div>
-
-          {/* Dimension Filter Strip */}
-          <div className="flex items-center gap-1 overflow-x-auto pb-0.5 no-scrollbar">
-            <button
-              type="button"
-              onClick={() => setDimension('all')}
-              className={`px-2 py-1 rounded-lg text-[10px] font-bold shrink-0 cursor-pointer ${
-                dimension === 'all'
-                  ? 'bg-[#1565C0] text-white'
-                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-              }`}
-            >
-              {isHi ? 'सभी' : 'All'}
-            </button>
-            {(Object.keys(UNIT_DIMENSION_META) as UnitDimension[]).map((dim) => (
-              <button
-                key={dim}
-                type="button"
-                onClick={() => setDimension(dim)}
-                className={`px-2 py-1 rounded-lg text-[10px] font-bold shrink-0 cursor-pointer ${
-                  dimension === dim
-                    ? 'bg-[#1565C0] text-white'
-                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                }`}
-              >
-                {isHi ? UNIT_DIMENSION_META[dim].labelHi : UNIT_DIMENSION_META[dim].labelEn}
-              </button>
-            ))}
-          </div>
-
-          {/* Suggested Chips */}
-          {!query.trim() && dimension === 'all' && suggestedUnits.length > 0 && (
-            <div className="space-y-1">
-              <div className="text-[10px] font-extrabold text-[#1565C0] px-0.5">
-                {isHi ? `${resolvedCategory} के लिए सुझाव` : `Suggested for ${resolvedCategory}`}
-              </div>
-              <div className="flex flex-wrap gap-1">
-                {suggestedUnits.slice(0, 10).map((u) => {
-                  const active = u.code.toLowerCase() === currentCanonical.toLowerCase();
-                  return (
-                    <button
-                      key={`sug-${u.code}`}
-                      type="button"
-                      onClick={() => handleSelect(u.code)}
-                      className={`px-2 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
-                        active
-                          ? 'bg-[#1565C0] text-white border-[#1565C0]'
-                          : 'bg-[#EAF3FF] text-[#0D47A1] border-[#CFE2FF] hover:bg-blue-100'
-                      }`}
-                    >
-                      {isHi ? u.nameHi : u.code}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          {/* Scrollable List */}
-          <div className="max-h-48 overflow-y-auto divide-y divide-slate-100 rounded-xl border border-slate-100">
-            {filteredUnits.length === 0 ? (
-              <div className="px-3 py-4 text-center text-xs text-slate-500">
-                {isHi ? 'कोई यूनिट नहीं मिली।' : 'No matching unit found.'}
-              </div>
-            ) : (
-              filteredUnits.map((u) => {
-                const active = u.code.toLowerCase() === currentCanonical.toLowerCase();
-                return (
-                  <button
-                    key={u.code}
-                    type="button"
-                    onClick={() => handleSelect(u.code)}
-                    className={`w-full px-3 py-2 flex items-center justify-between gap-2 text-left text-xs transition-colors cursor-pointer ${
-                      active ? 'bg-[#EAF3FF] text-[#0D47A1] font-extrabold' : 'hover:bg-slate-50 text-slate-800 font-semibold'
-                    }`}
-                  >
-                    <div className="min-w-0">
-                      <span className="truncate">
-                        {isHi ? u.nameHi : u.name}
-                      </span>
-                      <span className="ml-1.5 text-[10px] font-semibold text-slate-500">
-                        {isHi ? u.code : u.nameHi} · {u.shortCode}
-                      </span>
-                    </div>
-                    {active && <Check className="w-3.5 h-3.5 text-[#1565C0] shrink-0" />}
-                  </button>
-                );
-              })
-            )}
-          </div>
+      {notice && (
+        <div className="mt-1 flex items-start gap-1 text-[10.5px] font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1 leading-snug">
+          <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-600" />
+          <span>{notice}</span>
         </div>
       )}
+
+      {modalContent}
     </div>
   );
 };
@@ -239,6 +436,10 @@ interface SellingUnitSystemEditorProps {
   unitConfig: ProductUnitConfig | undefined;
   onUnitConfigChange: (next: ProductUnitConfig | undefined) => void;
   category?: string;
+  productName?: string;
+  shopId?: string;
+  registryVersion?: number;
+  onCustomUnitCreated?: () => void;
   saleRate: number;
   stock: number;
   gstPercent: number;
@@ -252,7 +453,7 @@ interface SellingUnitSystemEditorProps {
  * - Separate Purchase, Selling, Stock, Wholesale & Retail units
  * - Product-specific custom conversion factors (Box/Carton/Bag/Packet/Strip/etc.)
  * - Multiple selling units with independent prices & live GST preview
- * - Custom unit creation with duplicate prevention
+ * - Custom unit creation with duplicate prevention & immediate category recall
  * - Live inventory conversion breakdown
  */
 export const SellingUnitSystemEditor: React.FC<SellingUnitSystemEditorProps> = ({
@@ -261,6 +462,10 @@ export const SellingUnitSystemEditor: React.FC<SellingUnitSystemEditorProps> = (
   unitConfig,
   onUnitConfigChange,
   category,
+  productName,
+  shopId,
+  registryVersion = 0,
+  onCustomUnitCreated,
   saleRate,
   stock,
   gstPercent,
@@ -429,6 +634,7 @@ export const SellingUnitSystemEditor: React.FC<SellingUnitSystemEditorProps> = (
   };
 
   const handleAddCustomUnit = () => {
+    const resolvedCat = resolveBusinessUnitCategory(category);
     const result = validateCustomUnit(
       {
         name: customName,
@@ -436,6 +642,7 @@ export const SellingUnitSystemEditor: React.FC<SellingUnitSystemEditorProps> = (
         nameHi: customNameHi,
         factor: Number(customFactor),
         relativeUnit: stockUnit,
+        category: resolvedCat,
       },
       customUnits
     );
@@ -445,10 +652,49 @@ export const SellingUnitSystemEditor: React.FC<SellingUnitSystemEditorProps> = (
     }
     const created = result.normalized;
     setCustomError(null);
+
+    // Immediately register locally so it is remembered for this category across switches & products
+    upsertDynamicSellingUnitLocal({
+      id: buildSellingUnitDocId(created.name, shopId ? `custom-${shopId.slice(0, 8)}` : 'custom'),
+      code: created.code,
+      name: created.name,
+      shortCode: created.shortCode,
+      nameHi: created.nameHi || created.name,
+      dimension: 'packaging',
+      configurable: true,
+      defaultPackFactor: created.factor,
+      defaultInnerUnit: created.relativeUnit,
+      categories: [resolvedCat],
+      source: 'custom',
+      disabled: false,
+      ...(shopId ? { shopId } : {}),
+    });
+
     updateConfig({
       customUnits: [...customUnits, created],
       conversions: { ...conversions, [created.code]: created.factor },
     });
+    onCustomUnitCreated?.();
+
+    // Persist custom unit against this business category in Firestore (non-blocking)
+    void saveCustomUnitToFirestore({
+      name: created.name,
+      shortCode: created.shortCode,
+      nameHi: created.nameHi,
+      factor: created.factor,
+      relativeUnit: created.relativeUnit,
+      category: resolvedCat,
+      shopId,
+    })
+      .then((saved) => {
+        if (saved) {
+          upsertDynamicSellingUnitLocal(saved);
+          onCustomUnitCreated?.();
+        }
+      })
+      .catch((err) => {
+        console.warn('[unitSystem] Custom unit saved on product; Firestore registry sync skipped:', err);
+      });
     setCustomName('');
     setCustomShort('');
     setCustomNameHi('');
@@ -519,8 +765,10 @@ export const SellingUnitSystemEditor: React.FC<SellingUnitSystemEditorProps> = (
                 value={purchaseUnit}
                 onChange={(u) => handleRoleChange('purchaseUnit', u)}
                 category={category}
+                productName={productName}
                 customUnits={customUnits}
                 language={language}
+                registryVersion={registryVersion}
                 compact
               />
               <SearchableUnitPicker
@@ -528,8 +776,10 @@ export const SellingUnitSystemEditor: React.FC<SellingUnitSystemEditorProps> = (
                 value={stockUnit}
                 onChange={(u) => handleRoleChange('stockUnit', u)}
                 category={category}
+                productName={productName}
                 customUnits={customUnits}
                 language={language}
+                registryVersion={registryVersion}
                 compact
               />
               <SearchableUnitPicker
@@ -537,8 +787,10 @@ export const SellingUnitSystemEditor: React.FC<SellingUnitSystemEditorProps> = (
                 value={sellingUnit}
                 onChange={(u) => handleRoleChange('sellingUnit', u)}
                 category={category}
+                productName={productName}
                 customUnits={customUnits}
                 language={language}
+                registryVersion={registryVersion}
                 compact
               />
               <SearchableUnitPicker
@@ -546,8 +798,10 @@ export const SellingUnitSystemEditor: React.FC<SellingUnitSystemEditorProps> = (
                 value={wholesaleUnit}
                 onChange={(u) => handleRoleChange('wholesaleUnit', u)}
                 category={category}
+                productName={productName}
                 customUnits={customUnits}
                 language={language}
+                registryVersion={registryVersion}
                 compact
               />
               <SearchableUnitPicker
@@ -555,8 +809,10 @@ export const SellingUnitSystemEditor: React.FC<SellingUnitSystemEditorProps> = (
                 value={retailUnit}
                 onChange={(u) => handleRoleChange('retailUnit', u)}
                 category={category}
+                productName={productName}
                 customUnits={customUnits}
                 language={language}
+                registryVersion={registryVersion}
                 compact
               />
             </div>
@@ -668,8 +924,10 @@ export const SellingUnitSystemEditor: React.FC<SellingUnitSystemEditorProps> = (
                               });
                             }}
                             category={category}
+                            productName={productName}
                             customUnits={customUnits}
                             language={language}
+                            registryVersion={registryVersion}
                             compact
                           />
                         </div>

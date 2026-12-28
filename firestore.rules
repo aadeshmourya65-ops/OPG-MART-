@@ -757,6 +757,39 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidSellingUnit(data) {
+      return data.keys().hasAll([
+          'id', 'code', 'name', 'shortCode', 'nameHi', 'dimension',
+          'categories', 'source', 'disabled', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'code', 'name', 'shortCode', 'nameHi', 'dimension',
+          'baseUnitCode', 'toBaseFactor', 'configurable', 'defaultPackFactor', 'defaultInnerUnit',
+          'aliases', 'categories', 'source', 'disabled', 'createdByUid', 'shopId',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isNonEmptyString(data.code, 1, 32)
+        && isNonEmptyString(data.name, 1, 48)
+        && isNonEmptyString(data.shortCode, 1, 16)
+        && isNonEmptyString(data.nameHi, 1, 48)
+        && data.dimension in ['weight', 'volume', 'length', 'area', 'cubic', 'count', 'packaging', 'food', 'agriculture']
+        && (!('baseUnitCode' in data) || isNonEmptyString(data.baseUnitCode, 1, 32))
+        && (!('toBaseFactor' in data) || (data.toBaseFactor is number && data.toBaseFactor > 0 && data.toBaseFactor <= 10000000))
+        && (!('configurable' in data) || data.configurable is bool)
+        && (!('defaultPackFactor' in data) || (data.defaultPackFactor is number && data.defaultPackFactor > 0 && data.defaultPackFactor <= 1000000))
+        && (!('defaultInnerUnit' in data) || isNonEmptyString(data.defaultInnerUnit, 1, 32))
+        && (!('aliases' in data) || (data.aliases is list && data.aliases.size() <= 16))
+        && data.categories is list && data.categories.size() >= 1 && data.categories.size() <= 18
+        && data.categories[0] is string
+        && data.source in ['master', 'admin', 'custom']
+        && data.disabled is bool
+        && (!('createdByUid' in data) || isValidId(data.createdByUid))
+        && (!('shopId' in data) || isValidId(data.shopId))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // --- Collection Rules ---
 
     // Admins Registry
@@ -1635,6 +1668,55 @@ service cloud.firestore {
           exists(/databases/$(database)/documents/shops/$(existing().shopId))
           && get(/databases/$(database)/documents/shops/$(existing().shopId)).data.ownerUid == request.auth.uid
           && isApprovedActiveShopData(get(/databases/$(database)/documents/shops/$(existing().shopId)).data)
+        )
+      );
+    }
+
+    // Category-Wise Selling Unit Master Overrides & Custom Retailer Units
+    match /sellingUnits/{unitId} {
+      allow get: if isValidId(unitId) && isSignedIn();
+      allow list: if isSignedIn();
+
+      allow create: if isValidId(unitId)
+        && isAuthenticatedUser()
+        && isValidSellingUnit(incoming())
+        && incoming().id == unitId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            incoming().source == 'custom'
+            && ('createdByUid' in incoming())
+            && incoming().createdByUid == request.auth.uid
+            && incoming().disabled == false
+          )
+        );
+
+      allow update: if isValidId(unitId)
+        && isAuthenticatedUser()
+        && isValidSellingUnit(incoming())
+        && incoming().id == existing().id
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            existing().source == 'custom'
+            && incoming().source == 'custom'
+            && ('createdByUid' in existing())
+            && existing().createdByUid == request.auth.uid
+            && incoming().createdByUid == existing().createdByUid
+            && incoming().disabled == existing().disabled
+            && incoming().createdAt == existing().createdAt
+          )
+        );
+
+      allow delete: if isValidId(unitId) && isAuthenticatedUser() && (
+        isAdmin()
+        || (
+          existing().source == 'custom'
+          && ('createdByUid' in existing())
+          && existing().createdByUid == request.auth.uid
         )
       );
     }

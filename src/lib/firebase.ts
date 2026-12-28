@@ -5,6 +5,7 @@ import {
   type DocumentData,
   type DocumentReference,
   type DocumentSnapshot,
+  enableNetwork,
   Firestore,
   type FirestoreError,
   getDocFromServer,
@@ -88,32 +89,25 @@ function hasUsableIndexedDb(): boolean {
   }
 }
 
-function isEmbeddedOrRestrictedContext(): boolean {
-  if (typeof window === 'undefined') return false;
-  try {
-    return window.self !== window.top;
-  } catch {
-    return true;
-  }
-}
-
 const app = initializeApp(firebaseConfig);
 
 function createOptimizedFirestore(): Firestore {
   const dbId = firebaseConfig.firestoreDatabaseId;
-  const isEmbedded = isEmbeddedOrRestrictedContext();
-  const transportSettings = isEmbedded
-    ? { experimentalForceLongPolling: true }
-    : { experimentalAutoDetectLongPolling: true };
 
   // Use memoryLocalCache() to avoid persistentLocalCache / multi-tab IndexedDB
   // watch-target sync collisions (Firestore 13.4.0 INTERNAL ASSERTION FAILED ca9 / b815).
+  // Use experimentalAutoDetectLongPolling with a proxy-safe 20s hanging-GET timeout
+  // instead of forcing long-polling in iframes (forced long-polling causes >10s stalls
+  // behind buffering proxies while auto-detect prefers fast fetch streams first).
   try {
     return initializeFirestore(
       app,
       {
         localCache: memoryLocalCache(),
-        ...transportSettings,
+        experimentalAutoDetectLongPolling: true,
+        experimentalLongPollingOptions: {
+          timeoutSeconds: 20,
+        },
       },
       dbId
     );
@@ -347,8 +341,48 @@ export async function recoverFirestoreWatchStream(force = false): Promise<boolea
   return recovery;
 }
 
+/**
+ * Lightweight HTTPS reachability check against the configured Firestore database.
+ * Responses 200, 403 (security rules enforced), or 404 confirm the project ID,
+ * database ID, API key, and network path are valid even if the WebChannel stream
+ * temporarily stalled.
+ */
+export async function probeFirestoreRestReachable(timeoutMs = 5000): Promise<boolean> {
+  if (
+    typeof fetch !== 'function' ||
+    !firebaseConfig?.projectId ||
+    !firebaseConfig?.firestoreDatabaseId ||
+    !firebaseConfig?.apiKey
+  ) {
+    return false;
+  }
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller
+    ? globalThis.setTimeout(() => controller.abort(), timeoutMs)
+    : null;
+  try {
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      firebaseConfig.projectId
+    )}/databases/${encodeURIComponent(
+      firebaseConfig.firestoreDatabaseId
+    )}/documents/test/connection?key=${encodeURIComponent(firebaseConfig.apiKey)}`;
+    const res = await fetch(url, {
+      method: 'GET',
+      cache: 'no-store',
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+    return res.status === 200 || res.status === 403 || res.status === 404;
+  } catch {
+    return false;
+  } finally {
+    if (timer !== null) {
+      globalThis.clearTimeout(timer);
+    }
+  }
+}
+
 export async function verifyFirebaseConnection(
-  timeoutMs = 10000
+  timeoutMs = 15000
 ): Promise<FirebaseConnectionState> {
   if (inFlightVerifyConnection) {
     return inFlightVerifyConnection;
@@ -443,7 +477,9 @@ export async function verifyFirebaseConnection(
         if (isTargetIdCollisionError(firstErr)) {
           await recoverFirestoreWatchStream(true);
         } else {
-          await new Promise<void>((resolve) => globalThis.setTimeout(resolve, 650));
+          // Ensure the SDK network loop is enabled without calling disableNetwork()
+          await enableNetwork(db).catch(() => undefined);
+          await new Promise<void>((resolve) => globalThis.setTimeout(resolve, 1200));
         }
         await runProbeOnce();
       }
@@ -471,6 +507,27 @@ export async function verifyFirebaseConnection(
           lower.includes('failed to fetch') ||
           lower.includes('aborted') ||
           lower.includes('timed out'));
+
+      // Cross-check HTTPS reachability so a transient WebChannel timeout is never
+      // misreported as a broken Firebase configuration.
+      const restReachable =
+        isOffline && !(typeof navigator !== 'undefined' && navigator.onLine === false)
+          ? await probeFirestoreRestReachable(5000)
+          : false;
+
+      if (restReachable) {
+        console.warn(
+          '[OPM Firestore] Realtime WebChannel timed out, but Firestore HTTPS endpoint is reachable. Retrying stream in background.'
+        );
+        const reconnectingState: FirebaseConnectionState = {
+          status: 'connected',
+          error: null,
+          lastCheckedAt: Date.now(),
+        };
+        setConnectionState(reconnectingState);
+        void enableNetwork(db).catch(() => undefined);
+        return reconnectingState;
+      }
 
       const failedState: FirebaseConnectionState = {
         status: isOffline ? 'offline' : 'error',
@@ -502,7 +559,7 @@ export async function verifyFirebaseConnection(
 if (typeof window !== 'undefined') {
   window.addEventListener('online', () => {
     globalThis.setTimeout(() => {
-      void verifyFirebaseConnection(10000);
+      void verifyFirebaseConnection(15000);
     }, 150);
   });
   window.addEventListener('offline', () => {
@@ -513,8 +570,8 @@ if (typeof window !== 'undefined') {
     });
   });
   globalThis.setTimeout(() => {
-    void verifyFirebaseConnection(10000);
-  }, 1200);
+    void verifyFirebaseConnection(15000);
+  }, 1500);
 }
 
 export enum OperationType {

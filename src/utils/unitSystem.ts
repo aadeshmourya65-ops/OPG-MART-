@@ -12,44 +12,70 @@ export type UnitDimension =
   | 'food'
   | 'agriculture';
 
+/**
+ * Exact 18 OPM MART business categories for category-wise selling unit management.
+ */
 export type BusinessUnitCategory =
-  | 'Grocery & FMCG'
-  | 'Fruits & Vegetables'
-  | 'Dairy & Bakery'
-  | 'Building Materials'
+  | 'Grocery'
+  | 'Clothing'
+  | 'Building Material'
+  | 'Paint'
   | 'Hardware & Sanitary'
-  | 'Paint & Chemicals'
-  | 'Clothing & Garments'
-  | 'Electronics & Electrical'
-  | 'Mobile & Accessories'
-  | 'Medical & Pharmacy'
-  | 'Furniture'
+  | 'Restaurant'
+  | 'Vegetables'
+  | 'Fruits'
+  | 'Electronics'
+  | 'Electrical'
+  | 'Mobile'
   | 'Footwear'
-  | 'Restaurant & Food'
-  | 'Agriculture'
+  | 'Furniture'
+  | 'Medical'
   | 'Stationery'
   | 'Cosmetics'
+  | 'Dairy'
   | 'Other';
 
 export const ALL_BUSINESS_UNIT_CATEGORIES: readonly BusinessUnitCategory[] = [
-  'Grocery & FMCG',
-  'Fruits & Vegetables',
-  'Dairy & Bakery',
-  'Building Materials',
+  'Grocery',
+  'Clothing',
+  'Building Material',
+  'Paint',
   'Hardware & Sanitary',
-  'Paint & Chemicals',
-  'Clothing & Garments',
-  'Electronics & Electrical',
-  'Mobile & Accessories',
-  'Medical & Pharmacy',
-  'Furniture',
+  'Restaurant',
+  'Vegetables',
+  'Fruits',
+  'Electronics',
+  'Electrical',
+  'Mobile',
   'Footwear',
-  'Restaurant & Food',
-  'Agriculture',
+  'Furniture',
+  'Medical',
   'Stationery',
   'Cosmetics',
+  'Dairy',
   'Other',
 ] as const;
+
+export const BUSINESS_UNIT_CATEGORY_HI: Record<BusinessUnitCategory, string> = {
+  Grocery: 'किराना (Grocery)',
+  Clothing: 'कपड़े (Clothing)',
+  'Building Material': 'भवन निर्माण सामग्री (Building Material)',
+  Paint: 'पेंट (Paint)',
+  'Hardware & Sanitary': 'हार्डवेयर व सैनिटरी (Hardware & Sanitary)',
+  Restaurant: 'रेस्टोरेंट (Restaurant)',
+  Vegetables: 'सब्ज़ियाँ (Vegetables)',
+  Fruits: 'फल (Fruits)',
+  Electronics: 'इलेक्ट्रॉनिक्स (Electronics)',
+  Electrical: 'इलेक्ट्रिकल (Electrical)',
+  Mobile: 'मोबाइल (Mobile)',
+  Footwear: 'फ़ुटवियर (Footwear)',
+  Furniture: 'फ़र्नीचर (Furniture)',
+  Medical: 'मेडिकल (Medical)',
+  Stationery: 'स्टेशनरी (Stationery)',
+  Cosmetics: 'कॉस्मेटिक्स (Cosmetics)',
+  Dairy: 'डेयरी (Dairy)',
+  Other: 'अन्य (Other)',
+};
 
 export const UNIT_DIMENSION_META: Record<
   UnitDimension,
@@ -88,10 +114,20 @@ export interface MasterUnitDefinition {
   defaultInnerUnit?: string;
   /** Known alternate spellings / duplicates mapped to this canonical code. */
   aliases?: string[];
-  /** Business categories where this unit is recommended. */
+  /** Business categories where this unit is assigned and shown. */
   categories: BusinessUnitCategory[];
-  /** True if this unit existed in OPM MART before the upgrade. */
+  /** True if this unit existed in OPM MART before the 18-category upgrade. */
   legacyExisting?: boolean;
+  /** True if admin disabled this obsolete unit (hidden from pickers, preserved for old orders/products). */
+  disabled?: boolean;
+  /** Origin of unit definition when loaded dynamically from Firestore. */
+  source?: 'master' | 'admin' | 'custom';
+  /** Optional Firestore document ID for dynamic overrides/custom units. */
+  docId?: string;
+  /** Owner UID when `source === 'custom'`. */
+  createdByUid?: string;
+  /** Optional shop ID scope for retailer-created custom units. */
+  shopId?: string;
 }
 
 export interface CustomUnitDefinition {
@@ -102,6 +138,31 @@ export interface CustomUnitDefinition {
   /** 1 custom unit = factor × relativeUnit */
   factor: number;
   relativeUnit: string;
+  /** Optional category this custom unit belongs to. */
+  category?: BusinessUnitCategory;
+}
+
+/**
+ * Persisted Firestore schema for `sellingUnits/{unitId}` documents.
+ */
+export interface DynamicSellingUnitRecord {
+  id: string;
+  code: string;
+  name: string;
+  shortCode: string;
+  nameHi: string;
+  dimension: UnitDimension;
+  baseUnitCode?: string;
+  toBaseFactor?: number;
+  configurable?: boolean;
+  defaultPackFactor?: number;
+  defaultInnerUnit?: string;
+  aliases?: string[];
+  categories: BusinessUnitCategory[];
+  source: 'master' | 'admin' | 'custom';
+  disabled: boolean;
+  createdByUid?: string;
+  shopId?: string;
 }
 
 export interface ProductSellingUnitOption {
@@ -146,12 +207,38 @@ export interface ProductUnitConfig {
   customUnits?: CustomUnitDefinition[];
 }
 
+/**
+ * Explicit log of spelling variants and duplicate names normalized to a single
+ * canonical entry so no dropdown ever displays duplicate options.
+ */
+export const UNIT_DUPLICATE_RESOLUTION_LOG: ReadonlyArray<{
+  variant: string;
+  canonical: string;
+  reason: string;
+}> = [
+  { variant: 'Pack', canonical: 'Packet', reason: 'Same packaging unit requested across Grocery, Hardware, Restaurant, Electronics, Electrical, Mobile, Furniture, Medical, Stationery, Cosmetics, Paint, Clothing & Dairy.' },
+  { variant: 'Metric Ton', canonical: 'Ton', reason: 'Metric Ton (1000 Kg) is identical to Ton in Indian Building Material trade.' },
+  { variant: 'Unit', canonical: 'Piece', reason: 'Single-item count unit requested in Electronics, Mobile & Furniture; standardized to canonical Piece.' },
+  { variant: 'Pcs / pc', canonical: 'Piece', reason: 'Legacy OPM MART abbreviation normalized to canonical Piece.' },
+  { variant: 'kg / KG', canonical: 'Kg', reason: 'Legacy casing duplicate normalized to canonical Kg.' },
+  { variant: 'Centimeter', canonical: 'Centimetre', reason: 'US/UK spelling variant normalized to canonical Centimetre.' },
+  { variant: 'Millimeter', canonical: 'Millimetre', reason: 'US/UK spelling variant normalized to canonical Millimetre.' },
+  { variant: 'Running Feet', canonical: 'Rft', reason: 'Full name normalized to standard Indian trade code Rft.' },
+  { variant: 'Square Feet', canonical: 'Sq.Ft', reason: 'Full name normalized to canonical Sq.Ft.' },
+  { variant: 'Square Meter', canonical: 'Sq.M', reason: 'Full name normalized to canonical Sq.M.' },
+  { variant: 'Cubic Feet', canonical: 'Cu.Ft', reason: 'Full name normalized to canonical Cu.Ft.' },
+  { variant: 'Cubic Meter', canonical: 'Cu.M', reason: 'Full name normalized to canonical Cu.M.' },
+];
+
 const ALL_CATS: BusinessUnitCategory[] = [...ALL_BUSINESS_UNIT_CATEGORIES];
 
+const ALL_SPECIFIC_CATS_EXCEPT_MEDICAL: BusinessUnitCategory[] = ALL_CATS.filter(
+  (c) => c !== 'Medical'
+);
+
 /**
- * Single standardized master unit library for OPM MART.
- * Zero duplicate entries: legacy aliases (Pcs/Piece, kg/Kg, Pack/Packet) are
- * normalized through `aliases` instead of duplicating records.
+ * Single standardized master unit library for OPM MART (zero duplicate entries).
+ * Strictly mapped across the exact 18 business categories.
  */
 export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
   // ── WEIGHT ────────────────────────────────────────────────────────────────
@@ -164,7 +251,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     baseUnitCode: 'Gram',
     toBaseFactor: 0.001,
     aliases: ['mg', 'milligram', 'milligrams', 'मिलीग्राम'],
-    categories: ['Medical & Pharmacy', 'Cosmetics'],
+    categories: ['Grocery', 'Other'],
   },
   {
     code: 'Gram',
@@ -176,14 +263,14 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     toBaseFactor: 1,
     aliases: ['g', 'gm', 'gms', 'gram', 'grams', 'ग्राम'],
     categories: [
-      'Grocery & FMCG',
-      'Fruits & Vegetables',
-      'Dairy & Bakery',
-      'Cosmetics',
-      'Medical & Pharmacy',
-      'Restaurant & Food',
-      'Agriculture',
-      'Paint & Chemicals',
+      'Grocery',
+      'Building Material',
+      'Paint',
+      'Hardware & Sanitary',
+      'Restaurant',
+      'Vegetables',
+      'Fruits',
+      'Dairy',
       'Other',
     ],
   },
@@ -196,7 +283,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     baseUnitCode: 'Gram',
     toBaseFactor: 250,
     aliases: ['250gm', '250 g', '250 gram', '250ग्राम'],
-    categories: ['Grocery & FMCG', 'Fruits & Vegetables', 'Dairy & Bakery'],
+    categories: ['Grocery', 'Vegetables', 'Fruits', 'Dairy', 'Other'],
     legacyExisting: true,
   },
   {
@@ -208,7 +295,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     baseUnitCode: 'Gram',
     toBaseFactor: 500,
     aliases: ['500gm', '500 g', '500 gram', 'half kg', '500ग्राम'],
-    categories: ['Grocery & FMCG', 'Fruits & Vegetables', 'Dairy & Bakery'],
+    categories: ['Grocery', 'Vegetables', 'Fruits', 'Dairy', 'Other'],
     legacyExisting: true,
   },
   {
@@ -221,14 +308,14 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     toBaseFactor: 1000,
     aliases: ['kg', 'kgs', 'kilo', 'kilogram', 'kilograms', 'किग्रा', 'किलो', 'किलोग्राम'],
     categories: [
-      'Grocery & FMCG',
-      'Fruits & Vegetables',
-      'Dairy & Bakery',
-      'Building Materials',
+      'Grocery',
+      'Building Material',
+      'Paint',
       'Hardware & Sanitary',
-      'Paint & Chemicals',
-      'Restaurant & Food',
-      'Agriculture',
+      'Restaurant',
+      'Vegetables',
+      'Fruits',
+      'Dairy',
       'Other',
     ],
     legacyExisting: true,
@@ -242,7 +329,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     baseUnitCode: 'Gram',
     toBaseFactor: 100_000,
     aliases: ['qtl', 'quintal', 'quintals', 'क्विंटल'],
-    categories: ['Agriculture', 'Grocery & FMCG', 'Building Materials'],
+    categories: ['Grocery', 'Building Material', 'Vegetables', 'Fruits', 'Other'],
     legacyExisting: true,
   },
   {
@@ -253,8 +340,8 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     dimension: 'weight',
     baseUnitCode: 'Gram',
     toBaseFactor: 1_000_000,
-    aliases: ['ton', 'tons', 'tonne', 'tonnes', 'mt', 'metric ton', 'टन'],
-    categories: ['Building Materials', 'Agriculture', 'Hardware & Sanitary'],
+    aliases: ['ton', 'tons', 'tonne', 'tonnes', 'mt', 'metric ton', 'metric tonne', 'टन', 'मीट्रिक टन'],
+    categories: ['Grocery', 'Building Material', 'Vegetables', 'Fruits', 'Other'],
     legacyExisting: true,
   },
 
@@ -268,15 +355,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     baseUnitCode: 'Millilitre',
     toBaseFactor: 1,
     aliases: ['ml', 'milliliter', 'millilitre', 'millilitres', 'मिली', 'मिलीलीटर'],
-    categories: [
-      'Grocery & FMCG',
-      'Dairy & Bakery',
-      'Paint & Chemicals',
-      'Medical & Pharmacy',
-      'Cosmetics',
-      'Restaurant & Food',
-      'Agriculture',
-    ],
+    categories: ['Grocery', 'Paint', 'Restaurant', 'Dairy', 'Other'],
   },
   {
     code: '500ml',
@@ -287,7 +366,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     baseUnitCode: 'Millilitre',
     toBaseFactor: 500,
     aliases: ['500 ml', 'half litre', '500मिली'],
-    categories: ['Dairy & Bakery', 'Grocery & FMCG', 'Paint & Chemicals', 'Cosmetics'],
+    categories: ['Grocery', 'Paint', 'Dairy', 'Other'],
     legacyExisting: true,
   },
   {
@@ -299,16 +378,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     baseUnitCode: 'Millilitre',
     toBaseFactor: 1000,
     aliases: ['l', 'ltr', 'lt', 'liter', 'litre', 'litres', 'liters', 'ली', 'लीटर'],
-    categories: [
-      'Grocery & FMCG',
-      'Dairy & Bakery',
-      'Paint & Chemicals',
-      'Agriculture',
-      'Cosmetics',
-      'Medical & Pharmacy',
-      'Restaurant & Food',
-      'Other',
-    ],
+    categories: ['Grocery', 'Paint', 'Restaurant', 'Dairy', 'Other'],
     legacyExisting: true,
   },
   {
@@ -320,7 +390,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     baseUnitCode: 'Millilitre',
     toBaseFactor: 4000,
     aliases: ['4l', '4l bucket', '4 litre bucket'],
-    categories: ['Paint & Chemicals'],
+    categories: ['Paint', 'Other'],
     legacyExisting: true,
   },
   {
@@ -332,7 +402,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     baseUnitCode: 'Millilitre',
     toBaseFactor: 10_000,
     aliases: ['10l', '10l bucket', '10 litre bucket'],
-    categories: ['Paint & Chemicals'],
+    categories: ['Paint', 'Other'],
     legacyExisting: true,
   },
   {
@@ -344,7 +414,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     baseUnitCode: 'Millilitre',
     toBaseFactor: 20_000,
     aliases: ['20l', '20l drum', '20 litre drum'],
-    categories: ['Paint & Chemicals', 'Agriculture'],
+    categories: ['Paint', 'Other'],
     legacyExisting: true,
   },
   {
@@ -356,7 +426,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     baseUnitCode: 'Millilitre',
     toBaseFactor: 3785.41,
     aliases: ['gal', 'gallon', 'गैलन'],
-    categories: ['Paint & Chemicals', 'Agriculture'],
+    categories: ['Paint', 'Other'],
   },
   {
     code: 'Kilolitre',
@@ -367,7 +437,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     baseUnitCode: 'Millilitre',
     toBaseFactor: 1_000_000,
     aliases: ['kl', 'kiloliter', 'kilolitre', 'किलोलीटर'],
-    categories: ['Paint & Chemicals', 'Building Materials', 'Agriculture'],
+    categories: ['Other'],
   },
 
   // ── LENGTH ────────────────────────────────────────────────────────────────
@@ -380,7 +450,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     baseUnitCode: 'Meter',
     toBaseFactor: 0.001,
     aliases: ['mm', 'millimeter', 'millimetre', 'मिलीमीटर'],
-    categories: ['Hardware & Sanitary', 'Building Materials', 'Electronics & Electrical'],
+    categories: ['Building Material', 'Other'],
   },
   {
     code: 'Centimetre',
@@ -391,7 +461,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     baseUnitCode: 'Meter',
     toBaseFactor: 0.01,
     aliases: ['cm', 'centimeter', 'centimetre', 'सेंमी', 'सेंटीमीटर'],
-    categories: ['Hardware & Sanitary', 'Clothing & Garments', 'Stationery', 'Furniture'],
+    categories: ['Clothing', 'Other'],
   },
   {
     code: 'Inch',
@@ -402,7 +472,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     baseUnitCode: 'Meter',
     toBaseFactor: 0.0254,
     aliases: ['in', 'inch', 'inches', 'इंच'],
-    categories: ['Hardware & Sanitary', 'Furniture', 'Clothing & Garments', 'Electronics & Electrical'],
+    categories: ['Building Material', 'Hardware & Sanitary', 'Other'],
   },
   {
     code: 'Feet',
@@ -413,7 +483,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     baseUnitCode: 'Meter',
     toBaseFactor: 0.3048,
     aliases: ['ft', 'foot', 'feet', 'फुट', 'फीट'],
-    categories: ['Building Materials', 'Hardware & Sanitary', 'Furniture', 'Electronics & Electrical'],
+    categories: ['Building Material', 'Hardware & Sanitary', 'Electrical', 'Other'],
     legacyExisting: true,
   },
   {
@@ -425,7 +495,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     baseUnitCode: 'Meter',
     toBaseFactor: 0.3048,
     aliases: ['rft', 'r.ft', 'running feet', 'running foot', 'रनिंग फुट'],
-    categories: ['Building Materials', 'Hardware & Sanitary', 'Furniture'],
+    categories: ['Building Material', 'Other'],
   },
   {
     code: 'Yard',
@@ -436,7 +506,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     baseUnitCode: 'Meter',
     toBaseFactor: 0.9144,
     aliases: ['yd', 'yard', 'yards', 'gaj', 'गज'],
-    categories: ['Clothing & Garments', 'Building Materials'],
+    categories: ['Clothing', 'Other'],
   },
   {
     code: 'Meter',
@@ -447,13 +517,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     baseUnitCode: 'Meter',
     toBaseFactor: 1,
     aliases: ['m', 'mtr', 'mtrs', 'meter', 'metre', 'meters', 'मीटर'],
-    categories: [
-      'Clothing & Garments',
-      'Hardware & Sanitary',
-      'Electronics & Electrical',
-      'Building Materials',
-      'Furniture',
-    ],
+    categories: ['Clothing', 'Building Material', 'Hardware & Sanitary', 'Electrical', 'Other'],
     legacyExisting: true,
   },
   {
@@ -465,7 +529,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     baseUnitCode: 'Meter',
     toBaseFactor: 1000,
     aliases: ['km', 'kilometer', 'kilometre', 'किमी', 'किलोमीटर'],
-    categories: ['Electronics & Electrical', 'Hardware & Sanitary'],
+    categories: ['Other'],
   },
 
   // ── AREA ──────────────────────────────────────────────────────────────────
@@ -478,7 +542,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     baseUnitCode: 'Sq.Ft',
     toBaseFactor: 1,
     aliases: ['sqft', 'sq ft', 'sq.ft', 'square feet', 'square foot', 'ft2', 'वर्ग फुट'],
-    categories: ['Building Materials', 'Hardware & Sanitary', 'Furniture', 'Paint & Chemicals'],
+    categories: ['Building Material', 'Other'],
     legacyExisting: true,
   },
   {
@@ -490,7 +554,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     baseUnitCode: 'Sq.Ft',
     toBaseFactor: 10.7639,
     aliases: ['sqm', 'sq m', 'sq.m', 'square meter', 'square metre', 'm2', 'वर्ग मीटर'],
-    categories: ['Building Materials', 'Hardware & Sanitary', 'Paint & Chemicals'],
+    categories: ['Building Material', 'Other'],
   },
   {
     code: 'Sq.Yd',
@@ -501,7 +565,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     baseUnitCode: 'Sq.Ft',
     toBaseFactor: 9,
     aliases: ['sqyd', 'sq yd', 'sq.yd', 'square yard', 'sq gaj', 'वर्ग गज'],
-    categories: ['Building Materials', 'Agriculture'],
+    categories: ['Other'],
   },
 
   // ── CUBIC / DIMENSIONS ────────────────────────────────────────────────────
@@ -514,7 +578,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     baseUnitCode: 'Cu.Ft',
     toBaseFactor: 1,
     aliases: ['cuft', 'cu ft', 'cu.ft', 'cft', 'cubic feet', 'cubic foot', 'ft3', 'घन फुट'],
-    categories: ['Building Materials', 'Furniture'],
+    categories: ['Building Material', 'Other'],
   },
   {
     code: 'Cu.M',
@@ -525,7 +589,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     baseUnitCode: 'Cu.Ft',
     toBaseFactor: 35.3147,
     aliases: ['cum', 'cu m', 'cu.m', 'cubic meter', 'cubic metre', 'm3', 'घन मीटर'],
-    categories: ['Building Materials'],
+    categories: ['Building Material', 'Other'],
   },
   {
     code: 'Brass',
@@ -536,7 +600,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     baseUnitCode: 'Cu.Ft',
     toBaseFactor: 100,
     aliases: ['brass', 'ब्रास'],
-    categories: ['Building Materials'],
+    categories: ['Building Material', 'Other'],
   },
 
   // ── COUNT / QUANTITY ──────────────────────────────────────────────────────
@@ -548,7 +612,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     dimension: 'count',
     baseUnitCode: 'Piece',
     toBaseFactor: 1,
-    aliases: ['pc', 'pcs', 'piece', 'pieces', 'nos', 'no', 'ea', 'each', 'unit', 'पीस', 'नग'],
+    aliases: ['pc', 'pcs', 'piece', 'pieces', 'nos', 'no', 'ea', 'each', 'unit', 'units', 'पीस', 'नग', 'यूनिट'],
     categories: ALL_CATS,
     legacyExisting: true,
   },
@@ -562,11 +626,15 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     toBaseFactor: 2,
     aliases: ['pair', 'pairs', 'pr', 'जोड़ी'],
     categories: [
-      'Footwear',
-      'Clothing & Garments',
+      'Clothing',
       'Hardware & Sanitary',
-      'Electronics & Electrical',
-      'Mobile & Accessories',
+      'Electronics',
+      'Electrical',
+      'Mobile',
+      'Footwear',
+      'Furniture',
+      'Medical',
+      'Other',
     ],
     legacyExisting: true,
   },
@@ -582,16 +650,40 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     defaultInnerUnit: 'Piece',
     aliases: ['set', 'sets', 'सेट'],
     categories: [
-      'Clothing & Garments',
-      'Furniture',
+      'Clothing',
       'Hardware & Sanitary',
-      'Electronics & Electrical',
-      'Mobile & Accessories',
+      'Electronics',
+      'Electrical',
+      'Mobile',
+      'Footwear',
+      'Furniture',
       'Stationery',
       'Cosmetics',
       'Other',
     ],
     legacyExisting: true,
+  },
+  {
+    code: 'Kit',
+    name: 'Kit',
+    shortCode: 'Kit',
+    nameHi: 'किट',
+    dimension: 'count',
+    baseUnitCode: 'Piece',
+    configurable: true,
+    defaultPackFactor: 1,
+    defaultInnerUnit: 'Piece',
+    aliases: ['kit', 'kits', 'किट'],
+    categories: [
+      'Hardware & Sanitary',
+      'Electronics',
+      'Electrical',
+      'Mobile',
+      'Furniture',
+      'Medical',
+      'Cosmetics',
+      'Other',
+    ],
   },
   {
     code: 'Half Dozen',
@@ -602,7 +694,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     baseUnitCode: 'Piece',
     toBaseFactor: 6,
     aliases: ['half dozen', '6 pcs', 'आधा दर्जन'],
-    categories: ['Fruits & Vegetables', 'Dairy & Bakery', 'Grocery & FMCG', 'Stationery'],
+    categories: ['Other'],
   },
   {
     code: 'Dozen',
@@ -614,12 +706,15 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     toBaseFactor: 12,
     aliases: ['dz', 'doz', 'dozen', 'दर्जन'],
     categories: [
-      'Fruits & Vegetables',
-      'Dairy & Bakery',
-      'Grocery & FMCG',
-      'Stationery',
-      'Clothing & Garments',
+      'Grocery',
+      'Clothing',
       'Hardware & Sanitary',
+      'Vegetables',
+      'Fruits',
+      'Electronics',
+      'Footwear',
+      'Stationery',
+      'Cosmetics',
       'Other',
     ],
     legacyExisting: true,
@@ -633,7 +728,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     baseUnitCode: 'Piece',
     toBaseFactor: 100,
     aliases: ['100 pcs', '100pcs', 'hundred pcs'],
-    categories: ['Building Materials', 'Hardware & Sanitary', 'Stationery'],
+    categories: ['Other'],
   },
   {
     code: 'Gross',
@@ -644,7 +739,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     baseUnitCode: 'Piece',
     toBaseFactor: 144,
     aliases: ['gross', '144 pcs', 'ग्रॉस'],
-    categories: ['Hardware & Sanitary', 'Stationery', 'Clothing & Garments'],
+    categories: ['Other'],
   },
   {
     code: '1000 Pcs',
@@ -655,7 +750,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     baseUnitCode: 'Piece',
     toBaseFactor: 1000,
     aliases: ['1000 pcs', '1000pcs', 'thousand pcs', '1000 पीस'],
-    categories: ['Building Materials', 'Hardware & Sanitary'],
+    categories: ['Building Material', 'Other'],
     legacyExisting: true,
   },
   {
@@ -668,7 +763,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     defaultPackFactor: 2,
     defaultInnerUnit: 'Piece',
     aliases: ['combo', 'कॉम्बो'],
-    categories: ['Mobile & Accessories', 'Electronics & Electrical', 'Cosmetics', 'Restaurant & Food', 'Other'],
+    categories: ['Other'],
     legacyExisting: true,
   },
 
@@ -683,16 +778,9 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     defaultPackFactor: 1,
     defaultInnerUnit: 'Piece',
     aliases: ['pkt', 'pkts', 'pack', 'packs', 'packet', 'packets', 'पैकेट', 'पैक'],
-    categories: [
-      'Grocery & FMCG',
-      'Dairy & Bakery',
-      'Medical & Pharmacy',
-      'Stationery',
-      'Cosmetics',
-      'Agriculture',
-      'Hardware & Sanitary',
-      'Other',
-    ],
+    categories: ALL_SPECIFIC_CATS_EXCEPT_MEDICAL.filter(
+      (c) => c !== 'Vegetables' && c !== 'Fruits' && c !== 'Footwear'
+    ).concat(['Medical']),
     legacyExisting: true,
   },
   {
@@ -705,7 +793,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     defaultPackFactor: 1,
     defaultInnerUnit: 'Piece',
     aliases: ['pouch', 'pouches', 'पाउच'],
-    categories: ['Grocery & FMCG', 'Dairy & Bakery', 'Cosmetics', 'Agriculture'],
+    categories: ['Grocery', 'Paint', 'Cosmetics', 'Dairy', 'Other'],
   },
   {
     code: 'Sachet',
@@ -717,7 +805,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     defaultPackFactor: 1,
     defaultInnerUnit: 'Piece',
     aliases: ['sachet', 'sachets', 'सैशे'],
-    categories: ['Cosmetics', 'Grocery & FMCG', 'Medical & Pharmacy'],
+    categories: ['Medical', 'Cosmetics', 'Other'],
   },
   {
     code: 'Box',
@@ -743,15 +831,15 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     defaultInnerUnit: 'Piece',
     aliases: ['ctn', 'carton', 'cartons', 'कार्टन', 'पेटी'],
     categories: [
-      'Grocery & FMCG',
-      'Dairy & Bakery',
-      'Building Materials',
+      'Grocery',
       'Hardware & Sanitary',
-      'Electronics & Electrical',
-      'Medical & Pharmacy',
-      'Cosmetics',
-      'Stationery',
+      'Fruits',
+      'Electronics',
+      'Mobile',
       'Footwear',
+      'Stationery',
+      'Cosmetics',
+      'Dairy',
       'Other',
     ],
     legacyExisting: true,
@@ -766,7 +854,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     defaultPackFactor: 50,
     defaultInnerUnit: 'Kg',
     aliases: ['bag', 'bags', 'bora', 'bori', 'sack', 'बोरी', 'बैग'],
-    categories: ['Building Materials', 'Agriculture', 'Grocery & FMCG', 'Hardware & Sanitary', 'Other'],
+    categories: ['Grocery', 'Building Material', 'Vegetables', 'Other'],
     legacyExisting: true,
   },
   {
@@ -780,12 +868,14 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     defaultInnerUnit: 'Piece',
     aliases: ['bdl', 'bundle', 'bundles', 'बंडल', 'गट्ठा'],
     categories: [
-      'Building Materials',
+      'Grocery',
+      'Clothing',
+      'Building Material',
       'Hardware & Sanitary',
-      'Fruits & Vegetables',
-      'Clothing & Garments',
+      'Vegetables',
+      'Electrical',
       'Stationery',
-      'Agriculture',
+      'Other',
     ],
     legacyExisting: true,
   },
@@ -799,7 +889,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     defaultPackFactor: 1,
     defaultInnerUnit: 'Piece',
     aliases: ['bunch', 'bunches', 'गुच्छा'],
-    categories: ['Fruits & Vegetables', 'Agriculture'],
+    categories: ['Vegetables', 'Fruits', 'Other'],
   },
   {
     code: 'Roll',
@@ -812,12 +902,12 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     defaultInnerUnit: 'Meter',
     aliases: ['roll', 'rolls', 'रोल'],
     categories: [
+      'Clothing',
+      'Building Material',
       'Hardware & Sanitary',
-      'Electronics & Electrical',
-      'Building Materials',
-      'Clothing & Garments',
+      'Electrical',
       'Stationery',
-      'Agriculture',
+      'Other',
     ],
   },
   {
@@ -830,7 +920,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     defaultPackFactor: 90,
     defaultInnerUnit: 'Meter',
     aliases: ['coil', 'coils', 'कॉइल'],
-    categories: ['Electronics & Electrical', 'Hardware & Sanitary', 'Building Materials'],
+    categories: ['Building Material', 'Hardware & Sanitary', 'Electrical', 'Other'],
   },
   {
     code: 'Rod',
@@ -841,8 +931,20 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     configurable: true,
     defaultPackFactor: 1,
     defaultInnerUnit: 'Piece',
-    aliases: ['rod', 'rods', 'bar', 'रॉड', 'सरिया', 'छड़'],
-    categories: ['Building Materials', 'Hardware & Sanitary'],
+    aliases: ['rod', 'rods', 'रॉड', 'सरिया', 'छड़'],
+    categories: ['Building Material', 'Other'],
+  },
+  {
+    code: 'Bar',
+    name: 'Bar',
+    shortCode: 'Bar',
+    nameHi: 'बार / सरिया',
+    dimension: 'packaging',
+    configurable: true,
+    defaultPackFactor: 1,
+    defaultInnerUnit: 'Piece',
+    aliases: ['bar', 'bars', 'tmt bar', 'बार'],
+    categories: ['Building Material', 'Other'],
   },
   {
     code: 'Sheet',
@@ -854,7 +956,87 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     defaultPackFactor: 1,
     defaultInnerUnit: 'Piece',
     aliases: ['sheet', 'sheets', 'शीट'],
-    categories: ['Building Materials', 'Hardware & Sanitary', 'Stationery', 'Furniture'],
+    categories: ['Building Material', 'Other'],
+  },
+  {
+    code: 'Brick',
+    name: 'Brick',
+    shortCode: 'Brick',
+    nameHi: 'ईंट',
+    dimension: 'count',
+    baseUnitCode: 'Piece',
+    toBaseFactor: 1,
+    aliases: ['brick', 'bricks', 'eent', 'ईंट'],
+    categories: ['Building Material', 'Other'],
+  },
+  {
+    code: 'Tile',
+    name: 'Tile',
+    shortCode: 'Tile',
+    nameHi: 'टाइल',
+    dimension: 'count',
+    baseUnitCode: 'Piece',
+    toBaseFactor: 1,
+    aliases: ['tile', 'tiles', 'टाइल', 'टाइल्स'],
+    categories: ['Building Material', 'Other'],
+  },
+  {
+    code: 'Load',
+    name: 'Load',
+    shortCode: 'Load',
+    nameHi: 'लोड',
+    dimension: 'packaging',
+    configurable: true,
+    defaultPackFactor: 1,
+    defaultInnerUnit: 'Ton',
+    aliases: ['load', 'loads', 'लोड'],
+    categories: ['Building Material', 'Other'],
+  },
+  {
+    code: 'Tractor Load',
+    name: 'Tractor Load',
+    shortCode: 'Tr. Load',
+    nameHi: 'ट्रैक्टर लोड',
+    dimension: 'packaging',
+    configurable: true,
+    defaultPackFactor: 100,
+    defaultInnerUnit: 'Cu.Ft',
+    aliases: ['tractor load', 'tractor', 'ट्रैक्टर लोड'],
+    categories: ['Building Material', 'Other'],
+  },
+  {
+    code: 'Truck Load',
+    name: 'Truck Load',
+    shortCode: 'Tk. Load',
+    nameHi: 'ट्रक लोड',
+    dimension: 'packaging',
+    configurable: true,
+    defaultPackFactor: 500,
+    defaultInnerUnit: 'Cu.Ft',
+    aliases: ['truck load', 'truck', 'dumper load', 'ट्रक लोड'],
+    categories: ['Building Material', 'Other'],
+  },
+  {
+    code: 'Panel',
+    name: 'Panel',
+    shortCode: 'Panel',
+    nameHi: 'पैनल',
+    dimension: 'count',
+    baseUnitCode: 'Piece',
+    toBaseFactor: 1,
+    aliases: ['panel', 'panels', 'पैनल'],
+    categories: ['Electrical', 'Other'],
+  },
+  {
+    code: 'Board',
+    name: 'Board',
+    shortCode: 'Board',
+    nameHi: 'बोर्ड',
+    dimension: 'count',
+    baseUnitCode: 'Piece',
+    toBaseFactor: 1,
+    aliases: ['board', 'boards', 'switch board', 'बोर्ड'],
+    categories: ['Electrical', 'Other'],
   },
   {
     code: 'Tray',
@@ -866,7 +1048,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     defaultPackFactor: 30,
     defaultInnerUnit: 'Piece',
     aliases: ['tray', 'trays', 'ट्रे'],
-    categories: ['Dairy & Bakery', 'Grocery & FMCG', 'Fruits & Vegetables', 'Restaurant & Food'],
+    categories: ['Vegetables', 'Fruits', 'Dairy', 'Other'],
   },
   {
     code: 'Crate',
@@ -878,7 +1060,19 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     defaultPackFactor: 20,
     defaultInnerUnit: 'Kg',
     aliases: ['crate', 'crates', 'क्रेट'],
-    categories: ['Fruits & Vegetables', 'Dairy & Bakery', 'Grocery & FMCG', 'Agriculture'],
+    categories: ['Vegetables', 'Fruits', 'Other'],
+  },
+  {
+    code: 'Tub',
+    name: 'Tub',
+    shortCode: 'Tub',
+    nameHi: 'टब',
+    dimension: 'packaging',
+    configurable: true,
+    defaultPackFactor: 1,
+    defaultInnerUnit: 'Kg',
+    aliases: ['tub', 'tubs', 'टब'],
+    categories: ['Dairy', 'Other'],
   },
   {
     code: 'Trolley',
@@ -890,8 +1084,32 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     defaultPackFactor: 100,
     defaultInnerUnit: 'Cu.Ft',
     aliases: ['trolley', 'trolly', 'ट्रॉली'],
-    categories: ['Building Materials', 'Agriculture'],
+    categories: ['Building Material', 'Other'],
     legacyExisting: true,
+  },
+
+  // ── MEDICAL / PHARMA ──────────────────────────────────────────────────────
+  {
+    code: 'Tablet',
+    name: 'Tablet',
+    shortCode: 'Tab',
+    nameHi: 'टैबलेट / गोली',
+    dimension: 'count',
+    baseUnitCode: 'Tablet',
+    toBaseFactor: 1,
+    aliases: ['tab', 'tabs', 'tablet', 'tablets', 'टैबलेट', 'गोली'],
+    categories: ['Medical', 'Other'],
+  },
+  {
+    code: 'Capsule',
+    name: 'Capsule',
+    shortCode: 'Cap',
+    nameHi: 'कैप्सूल',
+    dimension: 'count',
+    baseUnitCode: 'Capsule',
+    toBaseFactor: 1,
+    aliases: ['cap', 'caps', 'capsule', 'capsules', 'कैप्सूल'],
+    categories: ['Medical', 'Other'],
   },
   {
     code: 'Strip',
@@ -903,31 +1121,128 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     defaultPackFactor: 10,
     defaultInnerUnit: 'Tablet',
     aliases: ['strip', 'strips', 'पत्ता', 'स्ट्रिप'],
-    categories: ['Medical & Pharmacy'],
+    categories: ['Medical', 'Other'],
     legacyExisting: true,
   },
   {
-    code: 'Tablet',
-    name: 'Tablet',
-    shortCode: 'Tab',
-    nameHi: 'टैबलेट / गोली',
-    dimension: 'count',
-    baseUnitCode: 'Tablet',
-    toBaseFactor: 1,
-    aliases: ['tab', 'tabs', 'tablet', 'tablets', 'टैबलेट', 'गोली'],
-    categories: ['Medical & Pharmacy'],
+    code: 'Blister',
+    name: 'Blister',
+    shortCode: 'Blstr',
+    nameHi: 'ब्लिस्टर पैक',
+    dimension: 'packaging',
+    configurable: true,
+    defaultPackFactor: 10,
+    defaultInnerUnit: 'Tablet',
+    aliases: ['blister', 'blisters', 'blister pack', 'ब्लिस्टर'],
+    categories: ['Medical', 'Other'],
   },
   {
-    code: 'Capsule',
-    name: 'Capsule',
-    shortCode: 'Cap',
-    nameHi: 'कैप्सूल',
-    dimension: 'count',
-    baseUnitCode: 'Capsule',
-    toBaseFactor: 1,
-    aliases: ['cap', 'caps', 'capsule', 'capsules', 'कैप्सूल'],
-    categories: ['Medical & Pharmacy'],
+    code: 'Syrup Bottle',
+    name: 'Syrup Bottle',
+    shortCode: 'Syr Btl',
+    nameHi: 'सिरप बोतल',
+    dimension: 'packaging',
+    configurable: true,
+    defaultPackFactor: 1,
+    defaultInnerUnit: 'Piece',
+    aliases: ['syrup bottle', 'syrup', 'सिरप बोतल'],
+    categories: ['Medical', 'Other'],
   },
+  {
+    code: 'Vial',
+    name: 'Vial',
+    shortCode: 'Vial',
+    nameHi: 'शीशी / वायल',
+    dimension: 'packaging',
+    configurable: true,
+    defaultPackFactor: 1,
+    defaultInnerUnit: 'Piece',
+    aliases: ['vial', 'vials', 'वायल', 'शीशी'],
+    categories: ['Medical', 'Other'],
+  },
+  {
+    code: 'Ampoule',
+    name: 'Ampoule',
+    shortCode: 'Amp',
+    nameHi: 'एम्प्यूल',
+    dimension: 'packaging',
+    configurable: true,
+    defaultPackFactor: 1,
+    defaultInnerUnit: 'Piece',
+    aliases: ['amp', 'ampoule', 'ampoules', 'एम्प्यूल'],
+    categories: ['Medical', 'Other'],
+  },
+  {
+    code: 'Injection',
+    name: 'Injection',
+    shortCode: 'Inj',
+    nameHi: 'इंजेक्शन',
+    dimension: 'count',
+    baseUnitCode: 'Piece',
+    toBaseFactor: 1,
+    aliases: ['inj', 'injection', 'injections', 'इंजेक्शन'],
+    categories: ['Medical', 'Other'],
+  },
+  {
+    code: 'Cream',
+    name: 'Cream',
+    shortCode: 'Cream',
+    nameHi: 'क्रीम',
+    dimension: 'packaging',
+    configurable: true,
+    defaultPackFactor: 1,
+    defaultInnerUnit: 'Piece',
+    aliases: ['cream', 'creams', 'क्रीम'],
+    categories: ['Medical', 'Other'],
+  },
+  {
+    code: 'Ointment',
+    name: 'Ointment',
+    shortCode: 'Oint',
+    nameHi: 'मलहम / ऑइंटमेंट',
+    dimension: 'packaging',
+    configurable: true,
+    defaultPackFactor: 1,
+    defaultInnerUnit: 'Piece',
+    aliases: ['ointment', 'ointments', 'मलहम', 'ऑइंटमेंट'],
+    categories: ['Medical', 'Other'],
+  },
+  {
+    code: 'Drop',
+    name: 'Drop',
+    shortCode: 'Drop',
+    nameHi: 'ड्रॉप / बूँद',
+    dimension: 'packaging',
+    configurable: true,
+    defaultPackFactor: 1,
+    defaultInnerUnit: 'Piece',
+    aliases: ['drop', 'drops', 'eye drop', 'ear drop', 'ड्रॉप'],
+    categories: ['Medical', 'Other'],
+  },
+  {
+    code: 'Syringe',
+    name: 'Syringe',
+    shortCode: 'Syr',
+    nameHi: 'सिरिंज',
+    dimension: 'count',
+    baseUnitCode: 'Piece',
+    toBaseFactor: 1,
+    aliases: ['syringe', 'syringes', 'सिरिंज'],
+    categories: ['Medical', 'Other'],
+  },
+  {
+    code: 'Medical Device Unit',
+    name: 'Medical Device Unit',
+    shortCode: 'Med Unit',
+    nameHi: 'मेडिकल डिवाइस यूनिट',
+    dimension: 'count',
+    baseUnitCode: 'Piece',
+    toBaseFactor: 1,
+    aliases: ['medical device', 'medical device unit', 'device unit', 'मेडिकल डिवाइस'],
+    categories: ['Medical', 'Other'],
+  },
+
+  // ── CONTAINERS / LIQUIDS / STATIONERY ─────────────────────────────────────
   {
     code: 'Bottle',
     name: 'Bottle',
@@ -938,15 +1253,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     defaultPackFactor: 1,
     defaultInnerUnit: 'Litre',
     aliases: ['btl', 'bottle', 'bottles', 'बोतल'],
-    categories: [
-      'Medical & Pharmacy',
-      'Cosmetics',
-      'Grocery & FMCG',
-      'Dairy & Bakery',
-      'Paint & Chemicals',
-      'Agriculture',
-      'Restaurant & Food',
-    ],
+    categories: ['Grocery', 'Paint', 'Restaurant', 'Medical', 'Cosmetics', 'Dairy', 'Other'],
     legacyExisting: true,
   },
   {
@@ -959,7 +1266,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     defaultPackFactor: 1,
     defaultInnerUnit: 'Kg',
     aliases: ['jar', 'jars', 'जार'],
-    categories: ['Grocery & FMCG', 'Cosmetics', 'Dairy & Bakery'],
+    categories: ['Grocery', 'Cosmetics', 'Other'],
   },
   {
     code: 'Can',
@@ -971,7 +1278,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     defaultPackFactor: 1,
     defaultInnerUnit: 'Litre',
     aliases: ['can', 'cans', 'कैन'],
-    categories: ['Paint & Chemicals', 'Grocery & FMCG', 'Agriculture', 'Restaurant & Food'],
+    categories: ['Paint', 'Other'],
   },
   {
     code: 'Tin',
@@ -983,7 +1290,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     defaultPackFactor: 15,
     defaultInnerUnit: 'Kg',
     aliases: ['tin', 'tins', 'टिन', 'पीपा'],
-    categories: ['Grocery & FMCG', 'Paint & Chemicals', 'Dairy & Bakery'],
+    categories: ['Paint', 'Other'],
   },
   {
     code: 'Bucket',
@@ -995,7 +1302,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     defaultPackFactor: 20,
     defaultInnerUnit: 'Litre',
     aliases: ['bkt', 'bucket', 'buckets', 'बाल्टी'],
-    categories: ['Paint & Chemicals', 'Hardware & Sanitary', 'Agriculture'],
+    categories: ['Paint', 'Other'],
   },
   {
     code: 'Drum',
@@ -1007,7 +1314,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     defaultPackFactor: 200,
     defaultInnerUnit: 'Litre',
     aliases: ['drum', 'drums', 'ड्रम'],
-    categories: ['Paint & Chemicals', 'Agriculture', 'Building Materials'],
+    categories: ['Paint', 'Electrical', 'Other'],
   },
   {
     code: 'Barrel',
@@ -1019,7 +1326,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     defaultPackFactor: 200,
     defaultInnerUnit: 'Litre',
     aliases: ['bbl', 'barrel', 'barrels', 'बैरल'],
-    categories: ['Paint & Chemicals', 'Agriculture'],
+    categories: ['Other'],
   },
   {
     code: 'Tube',
@@ -1031,42 +1338,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     defaultPackFactor: 1,
     defaultInnerUnit: 'Piece',
     aliases: ['tube', 'tubes', 'ट्यूब'],
-    categories: ['Medical & Pharmacy', 'Cosmetics', 'Paint & Chemicals', 'Hardware & Sanitary'],
-  },
-  {
-    code: 'Vial',
-    name: 'Vial',
-    shortCode: 'Vial',
-    nameHi: 'शीशी / वायल',
-    dimension: 'packaging',
-    configurable: true,
-    defaultPackFactor: 1,
-    defaultInnerUnit: 'Piece',
-    aliases: ['vial', 'vials', 'वायल', 'शीशी'],
-    categories: ['Medical & Pharmacy'],
-  },
-  {
-    code: 'Ampoule',
-    name: 'Ampoule',
-    shortCode: 'Amp',
-    nameHi: 'एम्प्यूल',
-    dimension: 'packaging',
-    configurable: true,
-    defaultPackFactor: 1,
-    defaultInnerUnit: 'Piece',
-    aliases: ['amp', 'ampoule', 'ampoules', 'एम्प्यूल'],
-    categories: ['Medical & Pharmacy'],
-  },
-  {
-    code: 'Syringe',
-    name: 'Syringe',
-    shortCode: 'Syr',
-    nameHi: 'सिरिंज',
-    dimension: 'count',
-    baseUnitCode: 'Piece',
-    toBaseFactor: 1,
-    aliases: ['syringe', 'syringes', 'सिरिंज'],
-    categories: ['Medical & Pharmacy'],
+    categories: ['Medical', 'Cosmetics', 'Other'],
   },
   {
     code: 'Cartridge',
@@ -1078,7 +1350,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     defaultPackFactor: 1,
     defaultInnerUnit: 'Piece',
     aliases: ['cartridge', 'cartridges', 'कार्ट्रिज'],
-    categories: ['Stationery', 'Electronics & Electrical', 'Hardware & Sanitary'],
+    categories: ['Stationery', 'Other'],
   },
   {
     code: 'Ream',
@@ -1090,7 +1362,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     defaultPackFactor: 500,
     defaultInnerUnit: 'Sheet',
     aliases: ['ream', 'reams', 'रिम'],
-    categories: ['Stationery'],
+    categories: ['Stationery', 'Other'],
   },
   {
     code: 'Book',
@@ -1101,7 +1373,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     baseUnitCode: 'Piece',
     toBaseFactor: 1,
     aliases: ['book', 'books', 'किताब'],
-    categories: ['Stationery'],
+    categories: ['Stationery', 'Other'],
   },
 
   // ── FOOD & SERVING ────────────────────────────────────────────────────────
@@ -1112,8 +1384,26 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     nameHi: 'प्लेट',
     dimension: 'food',
     aliases: ['plate', 'plates', 'प्लेट'],
-    categories: ['Restaurant & Food'],
+    categories: ['Restaurant', 'Other'],
     legacyExisting: true,
+  },
+  {
+    code: 'Portion',
+    name: 'Portion',
+    shortCode: 'Portion',
+    nameHi: 'पोर्शन',
+    dimension: 'food',
+    aliases: ['portion', 'portions', 'पोर्शन'],
+    categories: ['Restaurant', 'Other'],
+  },
+  {
+    code: 'Thali',
+    name: 'Thali',
+    shortCode: 'Thali',
+    nameHi: 'थाली',
+    dimension: 'food',
+    aliases: ['thali', 'thalis', 'थाली'],
+    categories: ['Restaurant', 'Other'],
   },
   {
     code: 'Half',
@@ -1122,7 +1412,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     nameHi: 'हाफ',
     dimension: 'food',
     aliases: ['half', 'हाफ'],
-    categories: ['Restaurant & Food'],
+    categories: ['Restaurant', 'Other'],
     legacyExisting: true,
   },
   {
@@ -1132,7 +1422,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     nameHi: 'फुल',
     dimension: 'food',
     aliases: ['full', 'फुल'],
-    categories: ['Restaurant & Food'],
+    categories: ['Restaurant', 'Other'],
     legacyExisting: true,
   },
   {
@@ -1142,7 +1432,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     nameHi: 'कप',
     dimension: 'food',
     aliases: ['cup', 'cups', 'कप'],
-    categories: ['Restaurant & Food', 'Dairy & Bakery'],
+    categories: ['Restaurant', 'Other'],
     legacyExisting: true,
   },
   {
@@ -1152,7 +1442,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     nameHi: 'गिलास',
     dimension: 'food',
     aliases: ['glass', 'गिलास'],
-    categories: ['Restaurant & Food', 'Dairy & Bakery'],
+    categories: ['Restaurant', 'Other'],
   },
   {
     code: 'Bowl',
@@ -1161,7 +1451,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     nameHi: 'कटोरा / बाउल',
     dimension: 'food',
     aliases: ['bowl', 'बाउल', 'कटोरा'],
-    categories: ['Restaurant & Food'],
+    categories: ['Restaurant', 'Other'],
   },
   {
     code: 'Serving',
@@ -1170,7 +1460,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     nameHi: 'सर्विंग',
     dimension: 'food',
     aliases: ['serving', 'servings', 'सर्विंग'],
-    categories: ['Restaurant & Food'],
+    categories: ['Restaurant', 'Other'],
   },
   {
     code: 'Slice',
@@ -1179,7 +1469,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     nameHi: 'स्लाइस',
     dimension: 'food',
     aliases: ['slice', 'slices', 'स्लाइस'],
-    categories: ['Dairy & Bakery', 'Restaurant & Food'],
+    categories: ['Restaurant', 'Other'],
   },
   {
     code: 'Loaf',
@@ -1188,10 +1478,10 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     nameHi: 'लोफ (पाव)',
     dimension: 'food',
     aliases: ['loaf', 'loaves', 'लोफ'],
-    categories: ['Dairy & Bakery'],
+    categories: ['Other'],
   },
 
-  // ── AGRICULTURE ───────────────────────────────────────────────────────────
+  // ── AGRICULTURE (Retained in Other for legacy products) ───────────────────
   {
     code: 'Acre',
     name: 'Acre',
@@ -1201,7 +1491,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     baseUnitCode: 'Sq.Ft',
     toBaseFactor: 43_560,
     aliases: ['acre', 'acres', 'एकड़'],
-    categories: ['Agriculture'],
+    categories: ['Other'],
   },
   {
     code: 'Bigha',
@@ -1212,7 +1502,7 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     baseUnitCode: 'Sq.Ft',
     toBaseFactor: 27_225,
     aliases: ['bigha', 'बीघा'],
-    categories: ['Agriculture'],
+    categories: ['Other'],
   },
   {
     code: 'Hectare',
@@ -1223,26 +1513,9 @@ export const MASTER_UNITS: readonly MasterUnitDefinition[] = [
     baseUnitCode: 'Sq.Ft',
     toBaseFactor: 107_639.1,
     aliases: ['ha', 'hectare', 'hectares', 'हेक्टेयर'],
-    categories: ['Agriculture'],
+    categories: ['Other'],
   },
 ];
-
-// Fast lookup maps built once at module initialization
-const MASTER_BY_LOWER_CODE = new Map<string, MasterUnitDefinition>();
-const ALIAS_TO_CANONICAL = new Map<string, string>();
-
-for (const def of MASTER_UNITS) {
-  MASTER_BY_LOWER_CODE.set(def.code.toLowerCase(), def);
-  ALIAS_TO_CANONICAL.set(def.code.toLowerCase(), def.code);
-  ALIAS_TO_CANONICAL.set(def.name.toLowerCase(), def.code);
-  ALIAS_TO_CANONICAL.set(def.shortCode.toLowerCase(), def.code);
-  ALIAS_TO_CANONICAL.set(def.nameHi.toLowerCase(), def.code);
-  if (def.aliases) {
-    for (const alias of def.aliases) {
-      ALIAS_TO_CANONICAL.set(alias.trim().toLowerCase(), def.code);
-    }
-  }
-}
 
 export function normalizeUnitKey(raw: string): string {
   return String(raw || '')
@@ -1252,7 +1525,136 @@ export function normalizeUnitKey(raw: string): string {
 }
 
 /**
- * Resolves any unit string or alias (`pcs`, `Pcs`, `kg`, `Pack`, `ltr`, etc.)
+ * Pure merge helper: overlays Firestore dynamic records (admin edits, new master units,
+ * disabled flags, and retailer custom units) onto the static baseline MASTER_UNITS
+ * without creating duplicates.
+ */
+export function mergeDynamicMasterUnits(
+  baseUnits: readonly MasterUnitDefinition[],
+  dynamicRecords: readonly DynamicSellingUnitRecord[] = []
+): MasterUnitDefinition[] {
+  const byLowerCode = new Map<string, MasterUnitDefinition>();
+  for (const unit of baseUnits) {
+    byLowerCode.set(unit.code.toLowerCase(), {
+      ...unit,
+      categories: [...unit.categories],
+      aliases: unit.aliases ? [...unit.aliases] : undefined,
+      source: unit.source || 'master',
+      disabled: Boolean(unit.disabled),
+    });
+  }
+
+  for (const rec of dynamicRecords) {
+    if (!rec || !rec.code?.trim()) continue;
+    const key = rec.code.trim().toLowerCase();
+    const existing = byLowerCode.get(key);
+    const cleanCats = Array.isArray(rec.categories)
+      ? rec.categories.filter((c): c is BusinessUnitCategory =>
+          (ALL_BUSINESS_UNIT_CATEGORIES as readonly string[]).includes(c)
+        )
+      : [];
+    const merged: MasterUnitDefinition = {
+      ...(existing || {
+        code: rec.code.trim(),
+        name: rec.name.trim(),
+        shortCode: rec.shortCode.trim(),
+        nameHi: rec.nameHi.trim(),
+        dimension: rec.dimension || 'packaging',
+        categories: cleanCats.length > 0 ? cleanCats : ['Other'],
+      }),
+      code: existing ? existing.code : rec.code.trim(),
+      name: rec.name?.trim() || existing?.name || rec.code.trim(),
+      shortCode: rec.shortCode?.trim() || existing?.shortCode || rec.code.trim(),
+      nameHi: rec.nameHi?.trim() || existing?.nameHi || rec.name?.trim() || rec.code.trim(),
+      dimension: rec.dimension || existing?.dimension || 'packaging',
+      baseUnitCode: rec.baseUnitCode ?? existing?.baseUnitCode,
+      toBaseFactor:
+        typeof rec.toBaseFactor === 'number' && Number.isFinite(rec.toBaseFactor) && rec.toBaseFactor > 0
+          ? rec.toBaseFactor
+          : existing?.toBaseFactor,
+      configurable: typeof rec.configurable === 'boolean' ? rec.configurable : existing?.configurable,
+      defaultPackFactor:
+        typeof rec.defaultPackFactor === 'number' && rec.defaultPackFactor > 0
+          ? rec.defaultPackFactor
+          : existing?.defaultPackFactor,
+      defaultInnerUnit: rec.defaultInnerUnit ?? existing?.defaultInnerUnit,
+      aliases:
+        Array.isArray(rec.aliases) && rec.aliases.length > 0
+          ? Array.from(new Set([...(existing?.aliases || []), ...rec.aliases]))
+          : existing?.aliases,
+      categories: cleanCats.length > 0 ? cleanCats : existing?.categories || ['Other'],
+      disabled: Boolean(rec.disabled),
+      source: rec.source || existing?.source || 'admin',
+      docId: rec.id,
+      createdByUid: rec.createdByUid,
+      shopId: rec.shopId,
+    };
+    byLowerCode.set(key, merged);
+  }
+
+  return Array.from(byLowerCode.values());
+}
+
+// Live runtime registry (initialized to static MASTER_UNITS, overlaid when Firestore loads)
+let activeDynamicRecords: DynamicSellingUnitRecord[] = [];
+let activeUnits: MasterUnitDefinition[] = mergeDynamicMasterUnits(MASTER_UNITS, []);
+let MASTER_BY_LOWER_CODE = new Map<string, MasterUnitDefinition>();
+let ALIAS_TO_CANONICAL = new Map<string, string>();
+
+function rebuildLookupMaps() {
+  MASTER_BY_LOWER_CODE = new Map<string, MasterUnitDefinition>();
+  ALIAS_TO_CANONICAL = new Map<string, string>();
+  for (const def of activeUnits) {
+    MASTER_BY_LOWER_CODE.set(def.code.toLowerCase(), def);
+    ALIAS_TO_CANONICAL.set(def.code.toLowerCase(), def.code);
+    ALIAS_TO_CANONICAL.set(def.name.toLowerCase(), def.code);
+    ALIAS_TO_CANONICAL.set(def.shortCode.toLowerCase(), def.code);
+    ALIAS_TO_CANONICAL.set(def.nameHi.toLowerCase(), def.code);
+    if (def.aliases) {
+      for (const alias of def.aliases) {
+        ALIAS_TO_CANONICAL.set(alias.trim().toLowerCase(), def.code);
+      }
+    }
+  }
+}
+
+rebuildLookupMaps();
+
+/**
+ * Updates the active unit registry from Firestore `sellingUnits` records.
+ */
+export function setDynamicSellingUnits(records: readonly DynamicSellingUnitRecord[]): void {
+  activeDynamicRecords = Array.isArray(records) ? [...records] : [];
+  activeUnits = mergeDynamicMasterUnits(MASTER_UNITS, activeDynamicRecords);
+  rebuildLookupMaps();
+}
+
+/**
+ * Immediately registers or updates a single selling unit (e.g., a newly created
+ * custom unit) in the live in-memory registry so it is remembered right away
+ * before a Firestore refresh completes.
+ */
+export function upsertDynamicSellingUnitLocal(record: DynamicSellingUnitRecord): void {
+  if (!record || !record.code?.trim()) return;
+  const codeKey = record.code.trim().toLowerCase();
+  const next = activeDynamicRecords.filter(
+    (r) => r.id !== record.id && r.code.trim().toLowerCase() !== codeKey
+  );
+  next.push({ ...record, categories: [...record.categories] });
+  activeDynamicRecords = next;
+  activeUnits = mergeDynamicMasterUnits(MASTER_UNITS, activeDynamicRecords);
+  rebuildLookupMaps();
+}
+
+export function getActiveMasterUnits(options?: {
+  includeDisabled?: boolean;
+}): MasterUnitDefinition[] {
+  if (options?.includeDisabled) return [...activeUnits];
+  return activeUnits.filter((u) => !u.disabled);
+}
+
+/**
+ * Resolves any unit string or alias (`pcs`, `Pcs`, `kg`, `Pack`, `Metric Ton`, `Unit`, etc.)
  * to the canonical OPM MART unit code (or returns cleaned original for custom units).
  */
 export function canonicalizeUnitCode(
@@ -1287,58 +1689,68 @@ export function findMasterUnit(
 }
 
 /**
- * Maps any free-text shop category / product category string to one of the 17
+ * Maps any free-text shop category / product category string to one of the exact 18
  * standardized BusinessUnitCategory buckets.
  */
 export function resolveBusinessUnitCategory(raw?: string): BusinessUnitCategory {
   const norm = String(raw || '').trim().toLowerCase();
   if (!norm) return 'Other';
-  if (/(grocery|kirana|fmcg|grain|flour|spice|oil|snack|provision|supermarket)/.test(norm)) {
-    return 'Grocery & FMCG';
+
+  // Exact canonical match first (case-insensitive)
+  const exact = ALL_BUSINESS_UNIT_CATEGORIES.find((c) => c.toLowerCase() === norm);
+  if (exact) return exact;
+
+  // Separate Fruits vs Vegetables cleanly
+  if (/\b(vegetable|vegetables|veggie|veggies|sabzi|sabji|leafy|root veg|organic veg|tomato|onion|potato)\b/.test(norm)) {
+    return 'Vegetables';
   }
-  if (/(fruit|vegetable|veggie|sabzi|sabji|produce|organic)/.test(norm)) {
-    return 'Fruits & Vegetables';
+  if (/\b(fruit|fruits|mango|apple|banana|dry fruit|dry fruits|seasonal fruit|imported fruit|juice)\b/.test(norm)) {
+    return 'Fruits';
   }
-  if (/(dairy|milk|bakery|bread|cake|sweet|paneer|cheese|butter|curd)/.test(norm)) {
-    return 'Dairy & Bakery';
+  if (/\b(grocery|kirana|fmcg|grain|grains|flour|flours|spice|spices|cooking oil|snack|snacks|provision|supermarket|general store|staple|staples)\b/.test(norm)) {
+    return 'Grocery';
   }
-  if (/(building|cement|brick|sand|steel|tmt|aggregate|tile|plywood|marble|granite|construction)/.test(norm)) {
-    return 'Building Materials';
+  if (/\b(dairy|milk|paneer|cheese|butter|curd|yogurt|ghee|ice cream)\b/.test(norm)) {
+    return 'Dairy';
   }
-  if (/(hardware|sanitary|plumb|pipe|bath|tool|lock|fitting|faucet)/.test(norm)) {
+  if (/\b(building|cement|brick|bricks|sand|steel|tmt|aggregate|tile|tiles|plywood|marble|granite|construction|sariya|morang|gitti)\b/.test(norm)) {
+    return 'Building Material';
+  }
+  if (/\b(hardware|sanitary|sanitaryware|plumbing|plumb|pipe|pipes|bath|tool|tools|lock|locks|fitting|fittings|faucet|nut|bolt|screw)\b/.test(norm)) {
     return 'Hardware & Sanitary';
   }
-  if (/(paint|chemical|primer|putty|varnish|enamel|distemper|coat|solvent)/.test(norm)) {
-    return 'Paint & Chemicals';
+  if (/\b(paint|paints|chemical|chemicals|primer|putty|varnish|enamel|distemper|coat|coating|solvent|polish)\b/.test(norm)) {
+    return 'Paint';
   }
-  if (/(cloth|garment|apparel|fashion|saree|shirt|wear|textile|fabric|tailor)/.test(norm)) {
-    return 'Clothing & Garments';
+  if (/\b(cloth|clothes|clothing|garment|garments|apparel|fashion|saree|shirt|wear|textile|fabric|tailor|kurti|jeans|readymade)\b/.test(norm)) {
+    return 'Clothing';
   }
-  if (/(mobile|phone|smartphone|charger|earbud|accessory|accessories|cover|screen guard)/.test(norm)) {
-    return 'Mobile & Accessories';
+  if (/\b(mobile|phone|smartphone|smartphones|charger|earbud|earbuds|tempered|cover|screen guard|sim|recharge)\b/.test(norm)) {
+    return 'Mobile';
   }
-  if (/(electronic|electrical|wire|switch|led|fan|appliance|battery|inverter|bulb|cable)/.test(norm)) {
-    return 'Electronics & Electrical';
+  // Separate Electrical vs Electronics cleanly
+  if (/\b(electrical|electricals|electrician|wire|wires|cable|cables|switch|switches|mcb|coil|panel|board|conduit|socket|plug|holder|distribution box)\b/.test(norm)) {
+    return 'Electrical';
   }
-  if (/(medical|pharmacy|chemist|medicine|health|pharma|clinic|surgical|drug)/.test(norm)) {
-    return 'Medical & Pharmacy';
+  if (/\b(electronic|electronics|appliance|appliances|tv|fridge|washing|cooler|inverter|gadget|gadgets|laptop|speaker|led|fan|fans|bulb|ac)\b/.test(norm)) {
+    return 'Electronics';
   }
-  if (/(furniture|sofa|bed|chair|table|desk|wardrobe|mattress|wood|decor)/.test(norm)) {
+  if (/\b(medical|pharmacy|chemist|medicine|medicines|health|pharma|clinic|surgical|drug|drugs|tablet|syrup|capsule|injection|otc)\b/.test(norm)) {
+    return 'Medical';
+  }
+  if (/\b(furniture|sofa|bed|beds|chair|chairs|table|tables|desk|wardrobe|mattress|wood|woodwork|carpenter)\b/.test(norm)) {
     return 'Furniture';
   }
-  if (/(footwear|shoe|sandal|slipper|chappal|boot)/.test(norm)) {
+  if (/\b(footwear|shoe|shoes|sandal|sandals|slipper|slippers|chappal|boot|boots|sneaker|sneakers)\b/.test(norm)) {
     return 'Footwear';
   }
-  if (/(restaurant|food|cafe|hotel|meal|tiffin|fast food|dhaba|kitchen|catering|beverage)/.test(norm)) {
-    return 'Restaurant & Food';
+  if (/\b(restaurant|food|cafe|hotel|meal|meals|tiffin|fast food|dhaba|kitchen|catering|dish|thali|beverage|beverages|sweet|sweets|bakery)\b/.test(norm)) {
+    return 'Restaurant';
   }
-  if (/(agri|farm|seed|fertilizer|pesticide|tractor|kisan|kheti|crop|fodder|feed)/.test(norm)) {
-    return 'Agriculture';
-  }
-  if (/(stationery|book|pen|notebook|paper|office|school|art)/.test(norm)) {
+  if (/\b(stationery|stationary|book|books|pen|pens|notebook|notebooks|paper|office|school|art|register|pencil)\b/.test(norm)) {
     return 'Stationery';
   }
-  if (/(cosmetic|beauty|salon|skincare|skin care|makeup|hair care|perfume|parlour)/.test(norm)) {
+  if (/\b(cosmetic|cosmetics|beauty|salon|skincare|skin care|makeup|hair care|perfume|parlour|lipstick|shampoo|jewellery|bangles)\b/.test(norm)) {
     return 'Cosmetics';
   }
   return 'Other';
@@ -1390,7 +1802,7 @@ export function getUnitShortCode(
 
 /**
  * Deduplicates any combination of unit strings by canonical identity
- * (so `Pcs` and `Piece`, `kg` and `Kg`, `Pack` and `Packet` never repeat).
+ * (so `Pcs` and `Piece`, `kg` and `Kg`, `Pack` and `Packet`, `Metric Ton` and `Ton` never repeat).
  */
 export function mergeUniqueUnits(...lists: Array<Array<string | undefined | null>>): string[] {
   const seen = new Set<string>();
@@ -1409,14 +1821,313 @@ export function mergeUniqueUnits(...lists: Array<Array<string | undefined | null
   return out;
 }
 
+/**
+ * Returns ONLY enabled units assigned to the given category (for `'Other'`, returns
+ * the full searchable master unit library), plus any custom units scoped to that category.
+ */
 export function getUnitsForCategory(
   category?: string,
-  customUnits?: CustomUnitDefinition[]
+  customUnits?: CustomUnitDefinition[],
+  options?: { includeDisabled?: boolean }
 ): MasterUnitDefinition[] {
   const resolved = resolveBusinessUnitCategory(category);
-  const matching = MASTER_UNITS.filter((u) => u.categories.includes(resolved));
+  const basePool = options?.includeDisabled
+    ? activeUnits
+    : activeUnits.filter((u) => !u.disabled);
+
+  const matching =
+    resolved === 'Other'
+      ? basePool
+      : basePool.filter((u) => u.categories.includes(resolved));
+
   if (customUnits?.length) {
-    const extras: MasterUnitDefinition[] = customUnits.map((c) => ({
+    const seen = new Set(matching.map((u) => u.code.toLowerCase()));
+    const extras: MasterUnitDefinition[] = customUnits
+      .filter((c) => {
+        if (!c || !c.name?.trim()) return false;
+        if (seen.has(c.code.toLowerCase())) return false;
+        if (resolved !== 'Other' && c.category && c.category !== resolved) return false;
+        return true;
+      })
+      .map((c) => ({
+        code: c.code,
+        name: c.name,
+        shortCode: c.shortCode,
+        nameHi: c.nameHi || c.name,
+        dimension: 'packaging',
+        configurable: true,
+        defaultPackFactor: c.factor,
+        defaultInnerUnit: c.relativeUnit,
+        categories: [c.category || resolved],
+        source: 'custom',
+      }));
+    return [...extras, ...matching];
+  }
+  return matching;
+}
+
+/**
+ * Centralized default selling unit for each of the exact 18 OPM MART categories.
+ */
+export const CATEGORY_DEFAULT_UNIT: Record<BusinessUnitCategory, string> = {
+  Grocery: 'Kg',
+  Clothing: 'Piece',
+  'Building Material': 'Bag',
+  Paint: 'Litre',
+  'Hardware & Sanitary': 'Piece',
+  Restaurant: 'Plate',
+  Vegetables: 'Kg',
+  Fruits: 'Kg',
+  Electronics: 'Piece',
+  Electrical: 'Piece',
+  Mobile: 'Piece',
+  Footwear: 'Pair',
+  Furniture: 'Piece',
+  Medical: 'Strip',
+  Stationery: 'Piece',
+  Cosmetics: 'Piece',
+  Dairy: 'Litre',
+  Other: 'Piece',
+};
+
+/**
+ * Returns the canonical enabled default unit for the given category.
+ * If the preferred default was disabled by Admin, falls back to the first
+ * enabled unit in that category.
+ */
+export function getDefaultUnitForCategory(category?: string): string {
+  const resolved = resolveBusinessUnitCategory(category);
+  const preferred = CATEGORY_DEFAULT_UNIT[resolved] || 'Piece';
+  const available = getUnitsForCategory(resolved);
+  const hit = available.find((u) => u.code.toLowerCase() === preferred.toLowerCase());
+  if (hit) return hit.code;
+  return available[0]?.code || 'Piece';
+}
+
+/**
+ * Detects the closest specific business category from a product name when the
+ * retailer has chosen the general `Other` category, so relevant units float to
+ * the top automatically without restricting the full master library.
+ */
+export function detectCategoryFromProductName(productName?: string): BusinessUnitCategory {
+  const norm = String(productName || '').trim().toLowerCase();
+  if (!norm) return 'Other';
+  const direct = resolveBusinessUnitCategory(norm);
+  if (direct !== 'Other') return direct;
+
+  if (/\b(rice|basmati|dal|lentil|atta|wheat|sugar|salt|tea|coffee|poha|suji|besan|mustard|turmeric|masala|biscuit|noodle|pasta|maggi|chips|soya|rajma|chana|jaggery|gur)\b/.test(norm)) {
+    return 'Grocery';
+  }
+  if (/\b(tomato|potato|onion|carrot|cabbage|cauliflower|brinjal|spinach|palak|bhindi|ginger|garlic|chilli|mirch|lemon|cucumber|beans|peas|matar|gobhi|lauki)\b/.test(norm)) {
+    return 'Vegetables';
+  }
+  if (/\b(apple|mango|banana|orange|grape|papaya|guava|pomegranate|watermelon|muskmelon|kiwi|strawberry|pineapple|pear|peach|lychee|coconut|dates|almond|cashew|kaju|badam)\b/.test(norm)) {
+    return 'Fruits';
+  }
+  if (/\b(milk|paneer|dahi|curd|ghee|butter|lassi|chaas|khoya|mawa|cream|cheese|icecream|kulfi|toned|full cream)\b/.test(norm)) {
+    return 'Dairy';
+  }
+  if (/\b(paracetamol|crocin|dolo|ibuprofen|aspirin|cough|antibiotic|vitamin|calcium|zinc|sanitizer|bandage|gauze|ors|thermometer|bp|oximeter|insulin|ointment|balm|eye drop|ear drop)\b/.test(norm)) {
+    return 'Medical';
+  }
+  if (/\b(biryani|pizza|burger|momos|chowmein|samosa|dosa|idli|paratha|roti|naan|paneer tikka|dal makhani|noodles|sandwich|roll|shake|lassi|chai)\b/.test(norm)) {
+    return 'Restaurant';
+  }
+  if (/\b(jeans|trouser|pant|tshirt|t-shirt|kurta|kurti|lehenga|dupatta|salwar|legging|blouse|jacket|sweater|hoodie|uniform|bedsheet|curtain|towel|cotton)\b/.test(norm)) {
+    return 'Clothing';
+  }
+  if (/\b(cement|sariya|tmt|rod|bar|balu|morang|gitti|brick|tile|granite|marble|ply|plywood|putty|concrete|iron rod|ms pipe|steel sheet)\b/.test(norm)) {
+    return 'Building Material';
+  }
+  if (/\b(asian paints|berger|nerolac|dulux|emulsion|primer|enamel|distemper|varnish|thinner|turpentine|wood polish|waterproof|paint)\b/.test(norm)) {
+    return 'Paint';
+  }
+  if (/\b(wrench|hammer|drill|screwdriver|pliers|hinge|handle|padlock|tap|faucet|shower|commode|wash basin|cpvc|upvc|pvc pipe|elbow|tee|valve|clamp|sealant|teflon)\b/.test(norm)) {
+    return 'Hardware & Sanitary';
+  }
+  if (/\b(mcb|rccb|wire|cable|switchboard|modular switch|regulator|socket|plug|extension|batten|conduit|junction box|distribution|copper wire|inverter battery)\b/.test(norm)) {
+    return 'Electrical';
+  }
+  if (/\b(bulb|led|tube light|ceiling fan|table fan|tv|television|fridge|refrigerator|cooler|geyser|mixer|grinder|iron|toaster|heater|oven|microwave|trimmer|headphone|bluetooth speaker)\b/.test(norm)) {
+    return 'Electronics';
+  }
+  if (/\b(iphone|samsung|redmi|realme|vivo|oppo|oneplus|pixel|charger|power bank|earphone|earbuds|neckband|usb|type-c|back cover|tempered glass|mobile stand)\b/.test(norm)) {
+    return 'Mobile';
+  }
+  if (/\b(shoes|shoe|sandal|slipper|chappal|flip flop|loafer|sneaker|heel|crocs|floaters|mojari|jutti)\b/.test(norm)) {
+    return 'Footwear';
+  }
+  if (/\b(sofa|bed|almirah|cupboard|wardrobe|dining table|study table|office chair|recliner|mattress|bookshelf|tv unit|stool|bench)\b/.test(norm)) {
+    return 'Furniture';
+  }
+  if (/\b(notebook|register|diary|ball pen|gel pen|pencil|eraser|sharpener|ruler|geometry|chart paper|a4 paper|ream|stapler|marker|highlighter|crayon|glue|scissor|file folder)\b/.test(norm)) {
+    return 'Stationery';
+  }
+  if (/\b(lipstick|foundation|kajal|eyeliner|mascara|compact|serum|moisturizer|sunscreen|face wash|facewash|shampoo|conditioner|hair oil|perfume|deo|deodorant|lotion|body wash|nail polish)\b/.test(norm)) {
+    return 'Cosmetics';
+  }
+  return 'Other';
+}
+
+/**
+ * Returns the full master unit library with units matching the product name's
+ * detected category ranked first (used when category is `'Other'`).
+ */
+export function suggestUnitsForOtherCategory(
+  productName?: string,
+  customUnits?: CustomUnitDefinition[]
+): { detectedCategory: BusinessUnitCategory; units: MasterUnitDefinition[] } {
+  const detectedCategory = detectCategoryFromProductName(productName);
+  const allUnits = getUnitsForCategory('Other', customUnits);
+  if (detectedCategory === 'Other') {
+    return { detectedCategory, units: allUnits };
+  }
+  const sorted = [...allUnits].sort((a, b) => {
+    const aMatch = a.categories.includes(detectedCategory) ? 0 : 1;
+    const bMatch = b.categories.includes(detectedCategory) ? 0 : 1;
+    return aMatch - bMatch;
+  });
+  return { detectedCategory, units: sorted };
+}
+
+/**
+ * Strictly checks whether a unit code is valid (enabled & assigned) for the given
+ * business category.
+ * - For the 17 specific categories: returns `true` only if the unit belongs to
+ *   that category (or is a custom unit scoped to that category / unscoped).
+ * - For `'Other'`: returns `true` for any enabled master unit or custom unit.
+ * - Empty/whitespace units always return `false`.
+ */
+export function isUnitValidForCategory(
+  unit: string | undefined | null,
+  category?: string,
+  customUnits?: CustomUnitDefinition[]
+): boolean {
+  const raw = String(unit || '').trim();
+  if (!raw) return false;
+
+  const resolved = resolveBusinessUnitCategory(category);
+  const canonical = canonicalizeUnitCode(raw, customUnits);
+  const norm = normalizeUnitKey(canonical);
+
+  // Check product-level custom units first
+  if (customUnits?.length) {
+    const cu = customUnits.find(
+      (c) =>
+        normalizeUnitKey(c.code) === norm ||
+        normalizeUnitKey(c.name) === norm ||
+        normalizeUnitKey(c.shortCode) === norm
+    );
+    if (cu) {
+      if (resolved === 'Other') return true;
+      if (!cu.category || cu.category === resolved) return true;
+      return false;
+    }
+  }
+
+  const def = MASTER_BY_LOWER_CODE.get(canonical.toLowerCase());
+  if (!def || def.disabled) return false;
+  if (resolved === 'Other') return true;
+  return def.categories.includes(resolved);
+}
+
+/**
+ * Cleans stale incompatible unit role selections, selling unit rows, and conversion
+ * factors when switching to a new category, while preserving product `customUnits`.
+ */
+export function sanitizeUnitConfigForCategory(
+  unitConfig: ProductUnitConfig | undefined,
+  nextCategory?: string
+): { nextConfig: ProductUnitConfig | undefined; clearedRoles: string[] } {
+  if (!unitConfig) return { nextConfig: undefined, clearedRoles: [] };
+  const customUnits = unitConfig.customUnits;
+  const clearedRoles: string[] = [];
+  const next: ProductUnitConfig = {};
+
+  const roleKeys: Array<
+    'purchaseUnit' | 'sellingUnit' | 'stockUnit' | 'wholesaleUnit' | 'retailUnit'
+  > = ['purchaseUnit', 'sellingUnit', 'stockUnit', 'wholesaleUnit', 'retailUnit'];
+
+  for (const key of roleKeys) {
+    const val = unitConfig[key];
+    if (val && String(val).trim()) {
+      if (isUnitValidForCategory(val, nextCategory, customUnits)) {
+        next[key] = canonicalizeUnitCode(val, customUnits);
+      } else {
+        clearedRoles.push(key);
+      }
+    }
+  }
+
+  if (Array.isArray(unitConfig.sellingUnits) && unitConfig.sellingUnits.length > 0) {
+    const keptRows = unitConfig.sellingUnits.filter((row) =>
+      isUnitValidForCategory(row.unit, nextCategory, customUnits)
+    );
+    if (keptRows.length > 0) next.sellingUnits = keptRows;
+    if (keptRows.length < unitConfig.sellingUnits.length) clearedRoles.push('sellingUnits');
+  }
+
+  if (unitConfig.conversions && Object.keys(unitConfig.conversions).length > 0) {
+    const keptConversions: Record<string, number> = {};
+    for (const [k, v] of Object.entries(unitConfig.conversions)) {
+      if (isUnitValidForCategory(k, nextCategory, customUnits)) {
+        keptConversions[k] = v;
+      }
+    }
+    if (Object.keys(keptConversions).length > 0) next.conversions = keptConversions;
+  }
+
+  if (customUnits && customUnits.length > 0) {
+    next.customUnits = customUnits;
+  }
+
+  return {
+    nextConfig: Object.keys(next).length > 0 ? next : undefined,
+    clearedRoles,
+  };
+}
+
+/**
+ * Category-strict unit search:
+ * - For any of the 17 specific business categories, `strictCategoryFilter` defaults to `true`,
+ *   ensuring unrelated units (e.g., Building Material units inside Medical, or Medical units inside Electrical)
+ *   are NEVER shown.
+ * - For `'Other'` (or omitted category), the full comprehensive master library is searchable.
+ */
+export function searchUnits(
+  query: string,
+  options?: {
+    category?: string;
+    productName?: string;
+    dimension?: UnitDimension | 'all';
+    customUnits?: CustomUnitDefinition[];
+    strictCategoryFilter?: boolean;
+    includeDisabled?: boolean;
+  }
+): MasterUnitDefinition[] {
+  const norm = normalizeUnitKey(query);
+  const resolvedCategory = options?.category
+    ? resolveBusinessUnitCategory(options.category)
+    : undefined;
+
+  const useStrict =
+    resolvedCategory && resolvedCategory !== 'Other'
+      ? options?.strictCategoryFilter !== false
+      : false;
+
+  const basePool = options?.includeDisabled
+    ? activeUnits
+    : activeUnits.filter((u) => !u.disabled);
+
+  const customDefs: MasterUnitDefinition[] = (options?.customUnits || [])
+    .filter((c) => {
+      if (!c || !c.name?.trim()) return false;
+      if (useStrict && resolvedCategory && c.category && c.category !== resolvedCategory) {
+        return false;
+      }
+      return true;
+    })
+    .map((c) => ({
       code: c.code,
       name: c.name,
       shortCode: c.shortCode,
@@ -1425,38 +2136,27 @@ export function getUnitsForCategory(
       configurable: true,
       defaultPackFactor: c.factor,
       defaultInnerUnit: c.relativeUnit,
-      categories: [resolved],
+      categories: [c.category || resolvedCategory || 'Other'],
+      source: 'custom',
     }));
-    return [...extras, ...matching];
-  }
-  return matching;
-}
 
-export function searchUnits(
-  query: string,
-  options?: {
-    category?: string;
-    dimension?: UnitDimension | 'all';
-    customUnits?: CustomUnitDefinition[];
+  // Deduplicate pool by canonical lowercase code (custom entries take priority only if new)
+  const seenCodes = new Set<string>();
+  const pool: MasterUnitDefinition[] = [];
+  for (const u of [...customDefs, ...basePool]) {
+    const k = u.code.toLowerCase();
+    if (!seenCodes.has(k)) {
+      seenCodes.add(k);
+      pool.push(u);
+    }
   }
-): MasterUnitDefinition[] {
-  const norm = normalizeUnitKey(query);
-  const customDefs: MasterUnitDefinition[] = (options?.customUnits || []).map((c) => ({
-    code: c.code,
-    name: c.name,
-    shortCode: c.shortCode,
-    nameHi: c.nameHi || c.name,
-    dimension: 'packaging',
-    configurable: true,
-    defaultPackFactor: c.factor,
-    defaultInnerUnit: c.relativeUnit,
-    categories: options?.category ? [resolveBusinessUnitCategory(options.category)] : ALL_CATS,
-  }));
-
-  const pool = [...customDefs, ...MASTER_UNITS];
-  const category = options?.category ? resolveBusinessUnitCategory(options.category) : undefined;
 
   const filtered = pool.filter((u) => {
+    if (useStrict && resolvedCategory) {
+      if (!u.categories.includes(resolvedCategory)) {
+        return false;
+      }
+    }
     if (options?.dimension && options.dimension !== 'all' && u.dimension !== options.dimension) {
       return false;
     }
@@ -1469,11 +2169,18 @@ export function searchUnits(
     return false;
   });
 
-  if (!category) return filtered;
+  if (useStrict) return filtered;
+
+  const rankCategory =
+    resolvedCategory && resolvedCategory !== 'Other'
+      ? resolvedCategory
+      : detectCategoryFromProductName(options?.productName);
+
+  if (!rankCategory || rankCategory === 'Other') return filtered;
 
   return filtered.sort((a, b) => {
-    const aMatch = a.categories.includes(category) ? 0 : 1;
-    const bMatch = b.categories.includes(category) ? 0 : 1;
+    const aMatch = a.categories.includes(rankCategory) ? 0 : 1;
+    const bMatch = b.categories.includes(rankCategory) ? 0 : 1;
     return aMatch - bMatch;
   });
 }
@@ -1492,6 +2199,7 @@ export function validateCustomUnit(
     nameHi?: string;
     factor: number;
     relativeUnit: string;
+    category?: BusinessUnitCategory;
   },
   existingCustomUnits: CustomUnitDefinition[] = []
 ): CustomUnitValidationResult {
@@ -1525,7 +2233,7 @@ export function validateCustomUnit(
   const nameKey = normalizeUnitKey(name);
   const shortKey = normalizeUnitKey(shortCode);
 
-  // Prevent duplicates against Master Units & aliases
+  // Prevent duplicates against active Master Units & aliases
   if (ALIAS_TO_CANONICAL.has(nameKey) || ALIAS_TO_CANONICAL.has(shortKey)) {
     const existingCode = ALIAS_TO_CANONICAL.get(nameKey) || ALIAS_TO_CANONICAL.get(shortKey);
     return {
@@ -1559,8 +2267,26 @@ export function validateCustomUnit(
       ...(input.nameHi?.trim() ? { nameHi: input.nameHi.trim().slice(0, 32) } : {}),
       factor: Math.round(factor * 10000) / 10000,
       relativeUnit,
+      ...(input.category ? { category: input.category } : {}),
     },
   };
+}
+
+/**
+ * Generates a Firestore-safe document ID for a selling unit record.
+ */
+export function buildSellingUnitDocId(code: string, scopePrefix = 'unit'): string {
+  const slug = String(code || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48);
+  const prefix = String(scopePrefix || 'unit')
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '')
+    .slice(0, 24);
+  return `${prefix}-${slug || 'custom'}`.slice(0, 120);
 }
 
 /**
@@ -1593,7 +2319,6 @@ export function convertQuantity(
     return qty;
   }
 
-  // Normalized map of per-product conversions relative to stockUnit
   const factorToStock = new Map<string, number>();
   const stockCode = options?.stockUnit
     ? canonicalizeUnitCode(options.stockUnit, customUnits)
@@ -1613,7 +2338,6 @@ export function convertQuantity(
     }
   }
 
-  // Direct conversion via product customUnits
   const tryCustomFactor = (unitCode: string): { relative: string; factor: number } | undefined => {
     const u = customUnits.find(
       (c) => c.code.toLowerCase() === unitCode.toLowerCase()
@@ -1622,7 +2346,6 @@ export function convertQuantity(
     return { relative: canonicalizeUnitCode(u.relativeUnit, customUnits), factor: u.factor };
   };
 
-  // Helper for deterministic standard dimensional conversion
   const convertStandard = (amount: number, uFrom: string, uTo: string): number | null => {
     if (uFrom.toLowerCase() === uTo.toLowerCase()) return amount;
     const mFrom = findMasterUnit(uFrom);
@@ -1642,7 +2365,6 @@ export function convertQuantity(
     return null;
   };
 
-  // Resolve to stock unit if possible via customConversions / customUnits / standard
   const toStockFactor = (unitCode: string): number | null => {
     const key = unitCode.toLowerCase();
     const mapped = factorToStock.get(key);
@@ -1671,7 +2393,6 @@ export function convertQuantity(
     }
   }
 
-  // Fallback: handle custom unit <-> its relativeUnit (or standard compatible)
   const customFrom = tryCustomFactor(from);
   if (customFrom) {
     const via = convertStandard(qty * customFrom.factor, customFrom.relative, to);
@@ -1924,9 +2645,7 @@ export function computeInventoryBreakdown(params: {
         remainder,
       };
     })
-    .filter(
-      (entry): entry is NonNullable<typeof entry> => entry !== null
-    );
+    .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
 }
 
 /**
@@ -1952,6 +2671,9 @@ export function sanitizeProductUnitConfig(
           };
           if (c.nameHi && String(c.nameHi).trim()) {
             entry.nameHi = String(c.nameHi).trim().slice(0, 32);
+          }
+          if (c.category && (ALL_BUSINESS_UNIT_CATEGORIES as readonly string[]).includes(c.category)) {
+            entry.category = c.category;
           }
           return entry;
         })

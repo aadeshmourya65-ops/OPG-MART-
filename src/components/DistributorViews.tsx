@@ -8,11 +8,17 @@ import {
 } from '../utils/gstCalculator';
 import { ProductGstCalculatorCard } from './ProductGstCalculatorCard';
 import { SearchableUnitPicker, SellingUnitSystemEditor } from './SellingUnitSystemEditor';
+import { fetchSellingUnits } from '../services/unitFirestoreService';
 import {
   type ProductUnitConfig,
+  BUSINESS_UNIT_CATEGORY_HI,
   canonicalizeUnitCode,
+  getDefaultUnitForCategory,
   getMasterUnitLabel,
+  isUnitValidForCategory,
+  resolveBusinessUnitCategory,
   sanitizeProductUnitConfig,
+  sanitizeUnitConfigForCategory,
 } from '../utils/unitSystem';
 import { signInWithPopup } from 'firebase/auth';
 import {
@@ -2634,6 +2640,20 @@ export const DistributorCatalogView: React.FC<DistributorCatalogViewProps> = ({
   const [brand, setBrand] = useState(prodDraft?.brand || '');
   const [unit, setUnit] = useState(prodDraft?.unit || 'Bag');
   const [unitConfig, setUnitConfig] = useState<ProductUnitConfig | undefined>(undefined);
+  const [unitsVersion, setUnitsVersion] = useState(0);
+  const [unitNotice, setUnitNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    fetchSellingUnits()
+      .then((recs) => {
+        if (active && recs.length > 0) setUnitsVersion((v) => v + 1);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
   const [minOrderQty, setMinOrderQty] = useState(prodDraft?.minOrderQty || '10');
   const [wholesalePrice, setWholesalePrice] = useState(prodDraft?.wholesalePrice || '');
   const [stock, setStock] = useState(prodDraft?.stock || '500');
@@ -2736,12 +2756,45 @@ export const DistributorCatalogView: React.FC<DistributorCatalogViewProps> = ({
     return matched.length > 0 ? matched : SHOP_CATEGORIES;
   }, [distributor]);
 
+  const handleDistributorCategoryChange = (nextCatId: string) => {
+    setCategoryId(nextCatId);
+    const nextCatDef = SHOP_CATEGORIES.find((c) => c.id === nextCatId);
+    const nextCatValue = nextCatDef?.displayValue || nextCatId;
+    const nextResolved = resolveBusinessUnitCategory(nextCatValue);
+    const nextLabel = isHi
+      ? BUSINESS_UNIT_CATEGORY_HI[nextResolved] || nextResolved
+      : nextResolved;
+
+    const currentUnit = unit.trim();
+    if (currentUnit) {
+      if (!isUnitValidForCategory(currentUnit, nextCatValue, unitConfig?.customUnits)) {
+        setUnit('');
+        setUnitNotice(
+          isHi
+            ? `"${currentUnit}" यूनिट ${nextLabel} श्रेणी के लिए मान्य नहीं है — कृपया सही यूनिट चुनें।`
+            : `"${currentUnit}" is not valid for ${nextLabel} — please select a valid ${nextLabel} unit.`
+        );
+      } else {
+        setUnitNotice(null);
+      }
+    } else {
+      setUnit(getDefaultUnitForCategory(nextCatValue));
+      setUnitNotice(null);
+    }
+
+    if (unitConfig) {
+      const { nextConfig } = sanitizeUnitConfigForCategory(unitConfig, nextCatValue);
+      setUnitConfig(nextConfig);
+    }
+  };
+
   useEffect(() => {
     if (!editingId && availableCategories.length > 0) {
       if (!availableCategories.some((c) => c.id === categoryId)) {
-        setCategoryId(availableCategories[0].id);
+        handleDistributorCategoryChange(availableCategories[0].id);
       }
     }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [availableCategories, categoryId, editingId]);
 
   // Auto-suggest GST rate & HSN for new wholesale items unless manually selected
@@ -2818,6 +2871,7 @@ export const DistributorCatalogView: React.FC<DistributorCatalogViewProps> = ({
     setDistBarcodeFormat(p.barcodeFormat || '');
     setUnit(canonicalizeUnitCode(p.unit, p.unitConfig?.customUnits));
     setUnitConfig(p.unitConfig);
+    setUnitNotice(null);
     setMinOrderQty(String(p.minOrderQty || 1));
     setWholesalePrice(
       String(resolved.gstInclusive ? resolved.finalPrice : resolved.basePrice)
@@ -3108,7 +3162,7 @@ export const DistributorCatalogView: React.FC<DistributorCatalogViewProps> = ({
         if (res.product.category) {
           const matchedCat = resolveCategoryIdFromShopType(res.product.category);
           if (matchedCat && availableCategories.some((c) => c.id === matchedCat)) {
-            setCategoryId(matchedCat);
+            handleDistributorCategoryChange(matchedCat);
           }
         }
       }
@@ -3152,10 +3206,12 @@ export const DistributorCatalogView: React.FC<DistributorCatalogViewProps> = ({
       if (res.identified) {
         if (res.productName) setName(res.productName.slice(0, 120));
         if (res.brand && !brand.trim()) setBrand(res.brand.slice(0, 80));
+        let effectiveAiCatId = categoryId;
         if (res.category) {
           const matchedCat = resolveCategoryIdFromShopType(res.category);
           if (matchedCat && availableCategories.some((c) => c.id === matchedCat)) {
-            setCategoryId(matchedCat);
+            effectiveAiCatId = matchedCat;
+            handleDistributorCategoryChange(matchedCat);
           }
         }
         if (res.subcategory && !distSubcategory.trim()) setDistSubcategory(res.subcategory);
@@ -3165,7 +3221,15 @@ export const DistributorCatalogView: React.FC<DistributorCatalogViewProps> = ({
         if (res.manufacturer && !distManufacturer.trim()) setDistManufacturer(res.manufacturer);
         if (res.countryOfOrigin && !distCountry.trim()) setDistCountry(res.countryOfOrigin);
         if (res.mrp !== null && res.mrp > 0 && !distMrp.trim()) setDistMrp(String(res.mrp));
-        if (res.unit && !unit.trim()) setUnit(res.unit.slice(0, 24));
+        if (res.unit && !unit.trim()) {
+          const aiCatValue =
+            SHOP_CATEGORIES.find((c) => c.id === effectiveAiCatId)?.displayValue || effectiveAiCatId;
+          const canonicalAiUnit = canonicalizeUnitCode(res.unit, unitConfig?.customUnits);
+          if (isUnitValidForCategory(canonicalAiUnit, aiCatValue, unitConfig?.customUnits)) {
+            setUnit(canonicalAiUnit.slice(0, 24));
+            setUnitNotice(null);
+          }
+        }
         if (res.barcode && !distBarcode.trim()) setDistBarcode(res.barcode.slice(0, 64));
         if (res.description && !description.trim()) setDescription(res.description.slice(0, 650));
         if (!manualGstSelectedRef.current) {
@@ -3230,6 +3294,36 @@ export const DistributorCatalogView: React.FC<DistributorCatalogViewProps> = ({
       gstInclusive,
     });
     const catDef = SHOP_CATEGORIES.find((c) => c.id === categoryId);
+    const activeCatLabelValue = catDef?.displayValue || categoryId;
+    const cleanUnit = unit.trim();
+    if (!cleanUnit) {
+      setErrMsg(
+        isHi
+          ? 'कृपया चुनी गई श्रेणी के लिए मान्य बिक्री यूनिट चुनें।'
+          : 'Please select a valid selling unit for the selected category.'
+      );
+      return;
+    }
+    const existingProd = editingId ? products.find((p) => p.id === editingId) : undefined;
+    const isUnchangedLegacyUnit = Boolean(
+      existingProd &&
+        canonicalizeUnitCode(cleanUnit, unitConfig?.customUnits).toLowerCase() ===
+          canonicalizeUnitCode(existingProd.unit, existingProd.unitConfig?.customUnits).toLowerCase() &&
+        existingProd.categoryId === categoryId
+    );
+    if (
+      !isUnchangedLegacyUnit &&
+      !isUnitValidForCategory(cleanUnit, activeCatLabelValue, unitConfig?.customUnits)
+    ) {
+      const resolvedCat = resolveBusinessUnitCategory(activeCatLabelValue);
+      const label = isHi ? BUSINESS_UNIT_CATEGORY_HI[resolvedCat] || resolvedCat : resolvedCat;
+      setErrMsg(
+        isHi
+          ? `"${cleanUnit}" यूनिट ${label} श्रेणी के लिए मान्य नहीं है। कृपया सही यूनिट चुनें।`
+          : `"${cleanUnit}" is not a valid selling unit for ${label}. Please select a valid unit.`
+      );
+      return;
+    }
     if (catSavingRef.current) return;
     catSavingRef.current = true;
     setSaving(true);
@@ -3480,7 +3574,7 @@ export const DistributorCatalogView: React.FC<DistributorCatalogViewProps> = ({
             </span>
             <select
               value={categoryId}
-              onChange={(e) => setCategoryId(e.target.value)}
+              onChange={(e) => handleDistributorCategoryChange(e.target.value)}
               className="mt-1 w-full px-3 py-2.5 rounded-xl border border-[#CFE2FF] bg-[#F7FAFF] focus:bg-white focus:border-[#1565C0] text-sm font-semibold text-[#172B4D] outline-none"
             >
               {availableCategories.map((c) => {
@@ -3994,6 +4088,7 @@ export const DistributorCatalogView: React.FC<DistributorCatalogViewProps> = ({
                       onChange={(nextUnit) => {
                         const canonical = canonicalizeUnitCode(nextUnit, unitConfig?.customUnits);
                         setUnit(canonical);
+                        setUnitNotice(null);
                         if (unitConfig) {
                           setUnitConfig({ ...unitConfig, wholesaleUnit: canonical });
                         }
@@ -4001,8 +4096,11 @@ export const DistributorCatalogView: React.FC<DistributorCatalogViewProps> = ({
                       category={
                         SHOP_CATEGORIES.find((c) => c.id === categoryId)?.displayValue || categoryId
                       }
+                      productName={name}
                       customUnits={unitConfig?.customUnits}
                       language={isHi ? 'hi' : 'en'}
+                      notice={unitNotice}
+                      registryVersion={unitsVersion}
                       compact
                     />
                   </div>
@@ -4027,11 +4125,17 @@ export const DistributorCatalogView: React.FC<DistributorCatalogViewProps> = ({
           </div>
 
           <SellingUnitSystemEditor
-            primaryUnit={unit || 'Bag'}
-            onPrimaryUnitChange={(nextUnit) => setUnit(canonicalizeUnitCode(nextUnit, unitConfig?.customUnits))}
+            primaryUnit={unit}
+            onPrimaryUnitChange={(nextUnit) => {
+              setUnit(canonicalizeUnitCode(nextUnit, unitConfig?.customUnits));
+              setUnitNotice(null);
+            }}
             unitConfig={unitConfig}
             onUnitConfigChange={setUnitConfig}
             category={SHOP_CATEGORIES.find((c) => c.id === categoryId)?.displayValue || categoryId}
+            productName={name}
+            registryVersion={unitsVersion}
+            onCustomUnitCreated={() => setUnitsVersion((v) => v + 1)}
             saleRate={Math.max(0, Number(wholesalePrice) || 0)}
             stock={Math.max(0, Number(stock) || 0)}
             gstPercent={Math.max(0, Number(gstPercent) || 0)}

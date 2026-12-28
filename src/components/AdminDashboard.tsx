@@ -22,6 +22,7 @@ import {
   Package,
   RefreshCw,
   RotateCcw,
+  Scale,
   Search,
   ShieldAlert,
   ShieldCheck,
@@ -53,6 +54,7 @@ import {
   WholesaleOrder,
 } from '../types/opm';
 import { AdminFcmDiagnosticsPanel } from './AdminFcmDiagnosticsPanel';
+import { AdminUnitManager } from './AdminUnitManager';
 import { ApiHealthMonitor } from './ApiHealthMonitor';
 import { LiveBarcodeScanner } from './LiveBarcodeScanner';
 import { lookupFirebaseBarcodeLinks } from '../services/firestoreService';
@@ -105,6 +107,7 @@ export type AdminTabId =
   | 'orders'
   | 'finance'
   | 'alerts'
+  | 'units'
   | 'api-health';
 
 export interface AdminDashboardProps {
@@ -1040,6 +1043,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 ? `चेतावनियाँ व सुरक्षा (${openComplaints.length})`
                 : `Alerts & Security (${openComplaints.length})`,
               icon: ShieldCheck,
+            },
+            {
+              id: 'units',
+              label: isHi ? 'यूनिट (18)' : 'Units (18)',
+              icon: Scale,
             },
             {
               id: 'api-health',
@@ -2763,6 +2771,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             )}
           </section>
         </div>
+      )}
+
+      {/* TAB: 18 CATEGORY-WISE SELLING UNIT MANAGER */}
+      {tab === 'units' && (
+        <AdminUnitManager
+          language={language}
+          isAuthorizedAdmin={isAuthorizedAdmin}
+        />
       )}
 
       {/* TAB 8: LIVE API HEALTH MONITORING SYSTEM */}

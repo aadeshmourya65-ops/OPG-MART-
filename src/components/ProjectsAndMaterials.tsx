@@ -90,11 +90,16 @@ import {
 } from '../utils/shopCategories';
 import {
   type ProductUnitConfig,
+  BUSINESS_UNIT_CATEGORY_HI,
   canonicalizeUnitCode,
-  mergeUniqueUnits,
+  getDefaultUnitForCategory,
+  isUnitValidForCategory,
+  resolveBusinessUnitCategory,
   sanitizeProductUnitConfig,
+  sanitizeUnitConfigForCategory,
 } from '../utils/unitSystem';
 import { SearchableUnitPicker, SellingUnitSystemEditor } from './SellingUnitSystemEditor';
+import { fetchSellingUnits } from '../services/unitFirestoreService';
 import {
   type GeneratedStudioShot,
   buildSingleBatchStudioShot,
@@ -834,29 +839,6 @@ type UploadEntryMode = 'photo-ai' | 'barcode' | 'manual';
 
 const UNIVERSAL_PRODUCT_CATEGORIES = UNIVERSAL_CATEGORY_LIST;
 
-const UNIVERSAL_UNITS = [
-  'Piece',
-  'Packet',
-  'Pack',
-  'Bag',
-  'Kg',
-  '500g',
-  '250g',
-  'Ton',
-  'Litre',
-  '500ml',
-  'Bottle',
-  'Strip',
-  'Box',
-  'Pair',
-  'Set',
-  'Dozen',
-  'Meter',
-  'Feet',
-  'Sq.Ft',
-  'Plate',
-];
-
 interface DraftProductPhoto {
   id: string;
   previewUrl: string;
@@ -980,6 +962,20 @@ export const AddMaterialView: React.FC<AddMaterialViewProps> = ({
   const [unitConfig, setUnitConfig] = useState<ProductUnitConfig | undefined>(
     () => editingMaterial?.unitConfig
   );
+  const [unitsVersion, setUnitsVersion] = useState(0);
+  const [unitNotice, setUnitNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    fetchSellingUnits()
+      .then((recs) => {
+        if (active && recs.length > 0) setUnitsVersion((v) => v + 1);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const [aiScanning, setAiScanning] = useState(false);
   const [aiScanSource, setAiScanSource] = useState<'photos' | 'link' | 'name' | null>(null);
@@ -1241,16 +1237,6 @@ export const AddMaterialView: React.FC<AddMaterialViewProps> = ({
     return Array.from(list);
   }, [formConfig.productTypeOptions, type]);
 
-  const mergedUnits = useMemo(() => {
-    return mergeUniqueUnits(
-      categoryProfile.recommendedUnits,
-      formConfig.unitOptions,
-      UNIVERSAL_UNITS,
-      unit.trim() ? [unit.trim()] : [],
-      unitConfig?.customUnits?.map((c) => c.code) || []
-    );
-  }, [categoryProfile.recommendedUnits, formConfig.unitOptions, unit, unitConfig]);
-
   // Pre-fill form when editing an existing product
   useEffect(() => {
     if (editingMaterial) {
@@ -1342,21 +1328,56 @@ export const AddMaterialView: React.FC<AddMaterialViewProps> = ({
     setErrorMsg('');
   }, [editingMaterial, formConfig]);
 
-  // Keep category spec rows aligned when user switches product Category
+  // Keep category spec rows aligned & enforce automatic category-based Selling Unit isolation
   const handleCategoryChange = (nextCategory: string) => {
+    const prevCategory = type || selectedShopCat || shopType;
     setType(nextCategory);
     setSpecifications((prev) => buildEmptySpecsForCategory(nextCategory, prev));
-    const prof = resolveUniversalCategoryProfile(nextCategory);
-    if (!unit.trim() || unit === formConfig.defaultUnit) {
-      setUnit(prof.defaultUnit);
+    const nextResolvedCat = resolveBusinessUnitCategory(nextCategory);
+    const nextCatLabel = isHi
+      ? BUSINESS_UNIT_CATEGORY_HI[nextResolvedCat] || nextResolvedCat
+      : nextResolvedCat;
+
+    const currentUnit = unit.trim();
+    if (currentUnit) {
+      const stillValid = isUnitValidForCategory(
+        currentUnit,
+        nextCategory,
+        unitConfig?.customUnits
+      );
+      if (!stillValid) {
+        setUnit('');
+        setUnitNotice(
+          isHi
+            ? `"${currentUnit}" यूनिट ${nextCatLabel} श्रेणी के लिए मान्य नहीं है — कृपया सही यूनिट चुनें।`
+            : `"${currentUnit}" is not valid for ${nextCatLabel} — please select a valid ${nextCatLabel} unit.`
+        );
+      } else {
+        setUnitNotice(null);
+      }
+    } else if (resolveBusinessUnitCategory(prevCategory) !== nextResolvedCat) {
+      setUnitNotice(
+        isHi
+          ? `${nextCatLabel} श्रेणी के लिए सही बिक्री यूनिट चुनें।`
+          : `Select a valid selling unit for ${nextCatLabel}.`
+      );
+    }
+
+    if (unitConfig) {
+      const { nextConfig } = sanitizeUnitConfigForCategory(unitConfig, nextCategory);
+      setUnitConfig(nextConfig);
     }
   };
 
   const handleSelectUniversalShopCategory = (catDisplayValue: string) => {
     setSelectedShopCat(catDisplayValue);
     const nextConfig = getProductFormConfig(catDisplayValue, language);
-    handleCategoryChange(nextConfig.defaultProductType || catDisplayValue);
-    setUnit(nextConfig.defaultUnit || 'Piece');
+    const nextTypeVal = nextConfig.defaultProductType || catDisplayValue;
+    handleCategoryChange(nextTypeVal);
+    if (!unit.trim()) {
+      setUnit(getDefaultUnitForCategory(nextTypeVal));
+      setUnitNotice(null);
+    }
     if (!manualGstSelectedRef.current && nextConfig.defaultGst) {
       setGstPercent(nextConfig.defaultGst);
     }
@@ -1401,8 +1422,12 @@ export const AddMaterialView: React.FC<AddMaterialViewProps> = ({
       if (result.productName && (!preserveExistingEdits || !itemName.trim())) {
         setItemName(result.productName);
       }
+      const effectiveAiCategory =
+        result.category && (!preserveExistingEdits || !type.trim())
+          ? result.category
+          : type || selectedShopCat || shopType;
       if (result.category && (!preserveExistingEdits || !type.trim())) {
-        setType(result.category);
+        handleCategoryChange(result.category);
       }
       if (result.subcategory && (!preserveExistingEdits || !subcategory.trim())) {
         setSubcategory(result.subcategory);
@@ -1435,7 +1460,11 @@ export const AddMaterialView: React.FC<AddMaterialViewProps> = ({
         setQuantityLabel(result.quantity);
       }
       if (result.unit && (!preserveExistingEdits || !unit.trim())) {
-        setUnit(result.unit);
+        const canonicalAiUnit = canonicalizeUnitCode(result.unit, unitConfig?.customUnits);
+        if (isUnitValidForCategory(canonicalAiUnit, effectiveAiCategory, unitConfig?.customUnits)) {
+          setUnit(canonicalAiUnit);
+          setUnitNotice(null);
+        }
       }
       if (result.packagingDetails && (!preserveExistingEdits || !packagingDetails.trim())) {
         setPackagingDetails(result.packagingDetails);
@@ -1606,7 +1635,16 @@ export const AddMaterialView: React.FC<AddMaterialViewProps> = ({
         if (result.weightOrVolume && !weightText.trim()) setWeightText(result.weightOrVolume);
         if (result.weightOrVolume && !quantityLabel.trim()) setQuantityLabel(result.weightOrVolume);
         if (result.packagingType && !packagingDetails.trim()) setPackagingDetails(result.packagingType);
-        if (result.unit && (!unit.trim() || unit === formConfig.defaultUnit)) setUnit(result.unit);
+        if (result.unit && (!unit.trim() || unit === formConfig.defaultUnit)) {
+          const targetCat = result.category && (!editingMaterial || !type.trim())
+            ? result.category
+            : type || selectedShopCat || shopType;
+          const canonicalNameUnit = canonicalizeUnitCode(result.unit, unitConfig?.customUnits);
+          if (isUnitValidForCategory(canonicalNameUnit, targetCat, unitConfig?.customUnits)) {
+            setUnit(canonicalNameUnit);
+            setUnitNotice(null);
+          }
+        }
         if (result.description && !description.trim()) setDescription(result.description);
         if (result.barcode && !barcode.trim()) setBarcode(result.barcode);
         if (result.features.length > 0 && features.length === 0) setFeatures(result.features);
@@ -2589,7 +2627,32 @@ export const AddMaterialView: React.FC<AddMaterialViewProps> = ({
         return;
       }
       if (!cleanUnit) {
-        setErrorMsg(isHi ? 'कृपया बिक्री इकाई चुनें।' : 'Please select a product Unit.');
+        setErrorMsg(
+          isHi
+            ? 'कृपया चुनी गई श्रेणी के लिए एक मान्य बिक्री यूनिट चुनें।'
+            : 'Please select a valid Selling Unit for the selected category.'
+        );
+        return;
+      }
+      const isUnchangedLegacyUnit = Boolean(
+        editingMaterial &&
+          canonicalizeUnitCode(cleanUnit, unitConfig?.customUnits).toLowerCase() ===
+            canonicalizeUnitCode(editingMaterial.unit, editingMaterial.unitConfig?.customUnits).toLowerCase() &&
+          resolveBusinessUnitCategory(cleanType) === resolveBusinessUnitCategory(editingMaterial.type)
+      );
+      if (
+        !isUnchangedLegacyUnit &&
+        !isUnitValidForCategory(cleanUnit, cleanType, unitConfig?.customUnits)
+      ) {
+        const resolvedCat = resolveBusinessUnitCategory(cleanType);
+        const catLabel = isHi
+          ? BUSINESS_UNIT_CATEGORY_HI[resolvedCat] || resolvedCat
+          : resolvedCat;
+        setErrorMsg(
+          isHi
+            ? `"${cleanUnit}" यूनिट ${catLabel} श्रेणी के लिए मान्य नहीं है। कृपया सही बिक्री यूनिट चुनें।`
+            : `"${cleanUnit}" is not a valid selling unit for ${catLabel}. Please select a valid unit.`
+        );
         return;
       }
       if (!Number.isFinite(parsedSale) || parsedSale <= 0) {
@@ -4501,13 +4564,17 @@ export const AddMaterialView: React.FC<AddMaterialViewProps> = ({
                     onChange={(nextUnit) => {
                       const canonical = canonicalizeUnitCode(nextUnit, unitConfig?.customUnits);
                       setUnit(canonical);
+                      setUnitNotice(null);
                       if (unitConfig) {
                         setUnitConfig({ ...unitConfig, sellingUnit: canonical });
                       }
                     }}
                     category={type || selectedShopCat || shopType}
+                    productName={itemName}
                     customUnits={unitConfig?.customUnits}
                     language={language}
+                    notice={unitNotice}
+                    registryVersion={unitsVersion}
                     compact
                   />
                 </div>
@@ -4534,11 +4601,18 @@ export const AddMaterialView: React.FC<AddMaterialViewProps> = ({
 
           {/* Advanced Selling Unit System (Purchase/Stock/Selling/Wholesale/Retail, Conversions, Multi-Price, Custom Units) */}
           <SellingUnitSystemEditor
-            primaryUnit={unit || 'Piece'}
-            onPrimaryUnitChange={(nextUnit) => setUnit(canonicalizeUnitCode(nextUnit, unitConfig?.customUnits))}
+            primaryUnit={unit}
+            onPrimaryUnitChange={(nextUnit) => {
+              setUnit(canonicalizeUnitCode(nextUnit, unitConfig?.customUnits));
+              setUnitNotice(null);
+            }}
             unitConfig={unitConfig}
             onUnitConfigChange={setUnitConfig}
             category={type || selectedShopCat || shopType}
+            productName={itemName}
+            shopId={shopId}
+            registryVersion={unitsVersion}
+            onCustomUnitCreated={() => setUnitsVersion((v) => v + 1)}
             saleRate={Math.max(0, Number(saleRate) || 0)}
             stock={Math.max(0, Number(stock) || 0)}
             gstPercent={Math.max(0, Number(gstPercent) || 0)}
