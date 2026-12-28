@@ -1040,8 +1040,10 @@ service cloud.firestore {
           && isValidId(materialId)
           && isAuthenticatedUser()
           && isValidMaterial(incoming(), shopId)
-          && incoming().id == existing().id
-          && incoming().shopId == existing().shopId
+          && ('id' in existing() ? incoming().id == existing().id : incoming().id == materialId)
+          && ('shopId' in existing() ? incoming().shopId == existing().shopId : incoming().shopId == shopId)
+          && (!incoming().diff(existing()).affectedKeys().hasAny(['id']) || !('id' in existing()))
+          && (!incoming().diff(existing()).affectedKeys().hasAny(['shopId']) || !('shopId' in existing()))
           && (
             isAdmin()
             || (
@@ -1062,7 +1064,7 @@ service cloud.firestore {
               get(/databases/$(database)/documents/shops/$(shopId)).data.ownerUid == request.auth.uid
               && isApprovedActiveShopDataForWrite(get(/databases/$(database)/documents/shops/$(shopId)).data)
               && incoming().diff(existing()).affectedKeys().hasOnly([
-                'type', 'subcategory', 'name', 'company', 'brand', 'model', 'barcode', 'sku', 'barcodeFormat', 'unit',
+                'id', 'shopId', 'type', 'subcategory', 'name', 'company', 'brand', 'model', 'barcode', 'sku', 'barcodeFormat', 'unit',
                 'variant', 'color', 'material', 'size',
                 'weight', 'packagingDetails', 'additionalInfo', 'productSourceUrl', 'quantityLabel', 'description',
                 'features', 'specifications', 'aiDetectedCategory', 'fieldsRequiringConfirmation',

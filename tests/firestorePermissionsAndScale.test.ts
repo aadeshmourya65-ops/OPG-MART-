@@ -593,8 +593,14 @@ test('12. Material and distributor product update rules allow unitConfig and mat
   assert.deepEqual([...svcUpdate].filter((k) => !matRuleUpdate.has(k)), []);
   assert.deepEqual([...matRuleUpdate].filter((k) => !svcUpdate.has(k)), []);
   assert.equal(matRuleUpdate.has('unitConfig'), true);
-  assert.equal(matRuleUpdate.has('id'), false);
-  assert.equal(matRuleUpdate.has('shopId'), false);
+  // id and shopId may only be backfilled on legacy docs where the field is missing;
+  // whenever present they must remain strictly immutable.
+  assert.equal(matRuleUpdate.has('id'), true);
+  assert.equal(matRuleUpdate.has('shopId'), true);
+  assert.match(shopMatBlock, /\('id' in existing\(\) \? incoming\(\)\.id == existing\(\)\.id : incoming\(\)\.id == materialId\)/);
+  assert.match(shopMatBlock, /\('shopId' in existing\(\) \? incoming\(\)\.shopId == existing\(\)\.shopId : incoming\(\)\.shopId == shopId\)/);
+  assert.match(shopMatBlock, /\(!incoming\(\)\.diff\(existing\(\)\)\.affectedKeys\(\)\.hasAny\(\['id'\]\) \|\| !\('id' in existing\(\)\)\)/);
+  assert.match(shopMatBlock, /\(!incoming\(\)\.diff\(existing\(\)\)\.affectedKeys\(\)\.hasAny\(\['shopId'\]\) \|\| !\('shopId' in existing\(\)\)\)/);
 
   // Distributor product update rule must also allow unitConfig
   const distRuleCreate = new Set(extractList(rules.slice(rules.indexOf('isValidDistributorProduct')), 'hasOnly('));
@@ -640,3 +646,56 @@ test('12. Material and distributor product update rules allow unitConfig and mat
   assert.equal(rules.includes('allow read, write: if true'), false);
 });
 
+test('13. Material update hardens legacy docs, plain-map createdAt, all 18 category unit configs, and diagnostic reporting', () => {
+  const fsServiceSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/services/firestoreService.ts'),
+    'utf8'
+  );
+  const firebaseLibSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/lib/firebase.ts'),
+    'utf8'
+  );
+
+  // updateShopMaterial & switchToIdempotentUpdateIfExists guard plain-map createdAt and backfill missing id/shopId
+  assert.match(fsServiceSrc, /if \(!trimmedExistingId\) updatePayload\.id = safeMatId;/);
+  assert.match(fsServiceSrc, /if \(!trimmedExistingShopId\) updatePayload\.shopId = safeShopId;/);
+  assert.match(fsServiceSrc, /if \(!existingId\) \{\s*payload\.id = safeMatId;\s*\}/);
+  assert.match(fsServiceSrc, /if \(!existingShopId\) \{\s*payload\.shopId = safeShopId;\s*\}/);
+  assert.match(fsServiceSrc, /typeof \(existingData\.createdAt as \{ toMillis\?: unknown \}\)\?\.toMillis !== 'function'/);
+  assert.match(fsServiceSrc, /diagnoseMaterialUpdatePermissionDenial/);
+  assert.match(firebaseLibSrc, /material update denied by firestore rules/);
+  assert.match(firebaseLibSrc, /material create denied by firestore rules/);
+
+  // New mat-my71ye3a-8-41243f3880f2 payload across all 18 business categories validates cleanly for create & update
+  const ownerUid = 'ownerUid_12345';
+  const shopId = 'shop-1798202006242';
+  const matId = 'mat-my71ye3a-8-41243f3880f2';
+  const categories = [
+    'Grocery', 'Clothing', 'Building Material', 'Paint', 'Hardware & Sanitary',
+    'Restaurant', 'Vegetables', 'Fruits', 'Electronics', 'Electrical', 'Mobile',
+    'Footwear', 'Furniture', 'Medical', 'Stationery', 'Cosmetics', 'Dairy', 'Other',
+  ];
+  for (const cat of categories) {
+    const item = makeBaseMaterial({
+      id: matId,
+      shopId,
+      ownerUid,
+      type: cat,
+      name: `${cat} Test Item`,
+      unit: cat === 'Paint' ? 'Litre' : cat === 'Footwear' ? 'Pair' : 'Piece',
+      unitConfig: {
+        purchaseUnit: 'Box',
+        stockUnit: 'Piece',
+        sellingUnit: 'Piece',
+        wholesaleUnit: 'Box',
+        retailUnit: 'Piece',
+        conversions: { Box: 10 },
+        sellingUnits: [{ id: 'su-1', unit: 'Box', conversionFactor: 10, price: 250, channel: 'both' }],
+      },
+    });
+    const { payload: createPayload } = buildMaterialWritePayload(item, 'create', ownerUid);
+    const { payload: updatePayload } = buildMaterialWritePayload(item, 'update', ownerUid);
+    assert.deepEqual(validateMaterialPayloadAgainstRules(createPayload, shopId, 'create'), [], `create failed for ${cat}`);
+    assert.deepEqual(validateMaterialPayloadAgainstRules(updatePayload, shopId, 'update'), [], `update failed for ${cat}`);
+  }
+});

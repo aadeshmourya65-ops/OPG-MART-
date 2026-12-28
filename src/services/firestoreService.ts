@@ -2096,6 +2096,8 @@ const MATERIAL_RULE_ALLOWED_KEYS = new Set([
 ]);
 
 const MATERIAL_RULE_UPDATE_ALLOWED_KEYS = new Set([
+  'id',
+  'shopId',
   'type',
   'subcategory',
   'name',
@@ -2582,6 +2584,8 @@ export async function addShopMaterial(material: MaterialItem) {
   let existingDocExists: boolean | null = null;
   let tokenRefreshAttempted = false;
   let debugPayloadSummary: Record<string, unknown> | undefined;
+  let lastUpdatePayload: Record<string, unknown> | undefined;
+  let lastExistingData: Record<string, unknown> | undefined;
   try {
     const matRef = doc(db, 'shops', safeShopId, 'materials', safeMatId);
     const { extras, payload } = buildMaterialWritePayload(
@@ -2634,14 +2638,26 @@ export async function addShopMaterial(material: MaterialItem) {
         'update',
         existingOwnerUid
       );
+      const trimmedExistingId = String(existingData.id || '').trim();
+      const trimmedExistingShopId = String(existingData.shopId || '').trim();
+      if (!trimmedExistingId) updatePayload.id = safeMatId;
+      if (!trimmedExistingShopId) updatePayload.shopId = safeShopId;
       if (!trimmedExistingOwnerUid) updatePayload.ownerUid = existingOwnerUid;
       updatePayload.createdAt = isFirestoreTimestampLike(existingData.createdAt)
         ? existingData.createdAt
         : serverTimestamp();
+      if (
+        updatePayload.createdAt === existingData.createdAt &&
+        typeof (existingData.createdAt as { toMillis?: unknown })?.toMillis !== 'function'
+      ) {
+        updatePayload.createdAt = serverTimestamp();
+      }
       const updateIssues = validateMaterialPayloadAgainstRules(updatePayload, safeShopId, 'update');
       if (updateIssues.length > 0) {
         throw new Error(`Invalid material update payload (${updateIssues.join('; ')})`);
       }
+      lastExistingData = existingData;
+      lastUpdatePayload = updatePayload;
       lastWriteOp = OperationType.UPDATE;
       await updateDoc(matRef, updatePayload);
       return true;
@@ -2709,13 +2725,39 @@ export async function addShopMaterial(material: MaterialItem) {
   } catch (err) {
     let errorToReport: unknown = err;
     if (isFirestorePermissionDeniedError(err) && debugPayloadSummary) {
+      if ((lastWriteOp as OperationType) === OperationType.UPDATE && lastUpdatePayload) {
+        try {
+          const provider = currentUser.providerData?.[0]?.providerId || 'unknown';
+          const diag = await diagnoseMaterialUpdatePermissionDenial({
+            safeShopId,
+            safeMatId,
+            path,
+            currentUid: currentUser.uid,
+            isAdmin,
+            emailVerified: Boolean(currentUser.emailVerified),
+            provider,
+            tokenRefreshAttempted,
+            payload: lastUpdatePayload,
+            fallbackExistingData: lastExistingData,
+          });
+          console.warn('[OPM Material Create->Update Permission Diagnostic]', diag.details);
+          handleFirestoreError(new Error(diag.message), lastWriteOp, path);
+        } catch (diagErr) {
+          if (diagErr instanceof Error && diagErr.message.startsWith('{')) {
+            throw diagErr;
+          }
+          // Fall through to standard shop diagnostic below
+        }
+      }
       let serverShopExists: boolean | null = null;
       let serverShopOwnerUid: string | null = null;
       let serverShopKycStatus: unknown = null;
       let serverShopVerified: unknown = null;
       let serverShopAccountStatus: unknown = null;
       try {
-        const freshShopSnap = await getDocFromServer(doc(db, 'shops', safeShopId));
+        const freshShopSnap = await getDocFromServer(doc(db, 'shops', safeShopId)).catch(() =>
+          getDoc(doc(db, 'shops', safeShopId))
+        );
         serverShopExists = freshShopSnap.exists();
         if (freshShopSnap.exists()) {
           const sd = freshShopSnap.data() || {};
@@ -2783,6 +2825,141 @@ export async function addShopMaterial(material: MaterialItem) {
   }
 }
 
+function describeCreatedAtKind(val: unknown): string {
+  if (val === undefined) return 'missing';
+  if (val === null) return 'null';
+  if (typeof val === 'object') {
+    if (typeof (val as { toMillis?: unknown }).toMillis === 'function') return 'timestamp';
+    if ('seconds' in (val as Record<string, unknown>)) return 'plain-seconds-map';
+    return 'map';
+  }
+  return typeof val;
+}
+
+async function diagnoseMaterialUpdatePermissionDenial(params: {
+  safeShopId: string;
+  safeMatId: string;
+  path: string;
+  currentUid: string;
+  isAdmin: boolean;
+  emailVerified: boolean;
+  provider: string;
+  tokenRefreshAttempted: boolean;
+  payload: Record<string, unknown>;
+  fallbackExistingData?: Record<string, unknown>;
+}): Promise<{ message: string; details: Record<string, unknown> }> {
+  const shopRef = doc(db, 'shops', params.safeShopId);
+  const matRef = doc(db, 'shops', params.safeShopId, 'materials', params.safeMatId);
+  const [freshShopSnap, freshMatSnap] = await Promise.all([
+    getDocFromServer(shopRef).catch(() => getDoc(shopRef)).catch(() => null),
+    getDocFromServer(matRef).catch(() => getDoc(matRef)).catch(() => null),
+  ]);
+
+  const sd = freshShopSnap?.exists() ? freshShopSnap.data() || {} : null;
+  const serverExisting = freshMatSnap?.exists()
+    ? freshMatSnap.data() || {}
+    : params.fallbackExistingData || {};
+  const existingKeys = Object.keys(serverExisting);
+  const disallowedExistingKeys = existingKeys.filter((k) => !MATERIAL_RULE_ALLOWED_KEYS.has(k));
+  const payloadKeys = Object.keys(params.payload);
+  const disallowedAffectedKeys = payloadKeys.filter(
+    (k) => !MATERIAL_RULE_UPDATE_ALLOWED_KEYS.has(k)
+  );
+  const mergedDoc: Record<string, unknown> = { ...serverExisting, ...params.payload };
+  const missingRequiredMergedKeys = MATERIAL_RULE_REQUIRED_KEYS.filter((k) => !(k in mergedDoc));
+  const mergedIssues = validateMaterialPayloadAgainstRules(mergedDoc, params.safeShopId, 'create');
+  const existingId = String(serverExisting.id ?? '').trim();
+  const existingShopId = String(serverExisting.shopId ?? '').trim();
+  const existingOwnerUid = String(serverExisting.ownerUid ?? '').trim();
+  const incomingOwnerUid = String(params.payload.ownerUid ?? serverExisting.ownerUid ?? '').trim();
+  const idMatch = !existingId || existingId === params.safeMatId;
+  const shopIdMatch = !existingShopId || existingShopId === params.safeShopId;
+  const ownerMatch = !existingOwnerUid || incomingOwnerUid === existingOwnerUid;
+  const createdAtKind = describeCreatedAtKind(serverExisting.createdAt);
+  const rawShopOwnerMatch = sd ? sd.ownerUid === params.currentUid : null;
+
+  const details: Record<string, unknown> = {
+    path: params.path,
+    currentUid: params.currentUid,
+    isAdmin: params.isAdmin,
+    emailVerified: params.emailVerified,
+    provider: params.provider,
+    tokenRefreshAttempted: params.tokenRefreshAttempted,
+    serverShopExists: freshShopSnap ? freshShopSnap.exists() : null,
+    serverShopOwnerUid: sd ? String(sd.ownerUid ?? '') : null,
+    rawShopOwnerMatch,
+    serverShopKycStatus: sd ? (sd.kycStatus ?? null) : null,
+    serverShopVerified: sd ? (sd.verified ?? null) : null,
+    serverShopAccountStatus: sd ? (sd.accountStatus ?? null) : null,
+    serverMatExists: freshMatSnap ? freshMatSnap.exists() : null,
+    existingKeyCount: existingKeys.length,
+    disallowedExistingKeys,
+    missingRequiredMergedKeys,
+    payloadKeyCount: payloadKeys.length,
+    disallowedAffectedKeys,
+    idMatch,
+    shopIdMatch,
+    ownerMatch,
+    createdAtKind,
+    incomingHasUnitConfig: 'unitConfig' in params.payload,
+    incomingUnitConfigKeys:
+      params.payload.unitConfig && typeof params.payload.unitConfig === 'object'
+        ? Object.keys(params.payload.unitConfig as Record<string, unknown>)
+        : [],
+    mergedIssues: mergedIssues.slice(0, 8),
+  };
+
+  if (sd && !params.isAdmin && sd.ownerUid !== params.currentUid) {
+    return {
+      message: `permission-denied: Only the owner of shop "${params.safeShopId}" (ownerUid=${String(sd.ownerUid || 'missing')}) can edit materials (signed in as ${params.currentUid}).`,
+      details,
+    };
+  }
+  if (sd && !params.isAdmin) {
+    const info = getBusinessRestrictionInfo(
+      {
+        id: params.safeShopId,
+        verified: Boolean(sd.verified),
+        kycStatus: normalizeBusinessKycStatus(sd.kycStatus, Boolean(sd.verified)),
+        accountStatus: String(sd.accountStatus ?? ''),
+        adminNote: sd.adminNote ? String(sd.adminNote) : undefined,
+      },
+      'retailer'
+    );
+    if (info.reasonCode) {
+      return {
+        message: `permission-denied: ${info.messageEn}`,
+        details,
+      };
+    }
+  }
+
+  const reasons: string[] = [];
+  if (disallowedExistingKeys.length > 0) {
+    reasons.push(`extraKeys=${disallowedExistingKeys.join('|')}`);
+  }
+  if (disallowedAffectedKeys.length > 0) {
+    reasons.push(`badAffected=${disallowedAffectedKeys.join('|')}`);
+  }
+  if (missingRequiredMergedKeys.length > 0) {
+    reasons.push(`missingReq=${missingRequiredMergedKeys.join('|')}`);
+  }
+  if (!idMatch) reasons.push(`idMismatch(${existingId}!=${params.safeMatId})`);
+  if (!shopIdMatch) reasons.push(`shopIdMismatch(${existingShopId}!=${params.safeShopId})`);
+  if (!ownerMatch) reasons.push(`ownerMismatch(${incomingOwnerUid}!=${existingOwnerUid})`);
+  if (createdAtKind !== 'timestamp') reasons.push(`createdAt=${createdAtKind}`);
+  if (mergedIssues.length > 0) reasons.push(`merged=${mergedIssues.slice(0, 4).join('|')}`);
+  if (sd) {
+    reasons.push(
+      `kyc=${JSON.stringify(sd.kycStatus ?? null)},verified=${JSON.stringify(sd.verified ?? null)},acc=${JSON.stringify(sd.accountStatus ?? null)},rawOwnerMatch=${rawShopOwnerMatch},admin=${params.isAdmin},emailVerified=${params.emailVerified},provider=${params.provider},tokRef=${params.tokenRefreshAttempted},uc=${'unitConfig' in params.payload}`
+    );
+  }
+  return {
+    message: `permission-denied: Material update denied by Firestore rules [${reasons.join('; ')}].`,
+    details,
+  };
+}
+
 export async function updateShopMaterial(material: MaterialItem) {
   const safeShopId = cleanId(material.shopId);
   const safeMatId = cleanId(material.id);
@@ -2806,7 +2983,7 @@ export async function updateShopMaterial(material: MaterialItem) {
   let existingSnap;
   try {
     existingSnap = await executeFirestoreWithRetry(
-      () => getDoc(matRef),
+      () => getDocFromServer(matRef).catch(() => getDoc(matRef)),
       {
         operationKey: `getMaterialForUpdate:${safeShopId}:${safeMatId}`,
         requireAuth: true,
@@ -2828,9 +3005,15 @@ export async function updateShopMaterial(material: MaterialItem) {
     return;
   }
 
+  let debugExistingData: Record<string, unknown> | undefined;
+  let debugPayload: Record<string, unknown> | undefined;
+  let tokenRefreshAttempted = false;
   try {
     const existingData = existingSnap.data() || {};
+    debugExistingData = existingData;
     const beforeUpdatedAtMicros = getFirestoreTimestampMicros(existingData.updatedAt);
+    const existingId = String(existingData.id || '').trim();
+    const existingShopId = String(existingData.shopId || '').trim();
     const existingOwnerUid = String(existingData.ownerUid || '').trim();
     const effectiveOwnerUid =
       existingOwnerUid || (isAdmin ? shopOwnerUid || currentUser.uid : currentUser.uid);
@@ -2841,12 +3024,25 @@ export async function updateShopMaterial(material: MaterialItem) {
       effectiveOwnerUid
     );
 
+    if (!existingId) {
+      payload.id = safeMatId;
+    }
+    if (!existingShopId) {
+      payload.shopId = safeShopId;
+    }
     if (!existingOwnerUid) {
       payload.ownerUid = effectiveOwnerUid;
     }
     payload.createdAt = isFirestoreTimestampLike(existingData.createdAt)
       ? existingData.createdAt
       : serverTimestamp();
+    if (
+      payload.createdAt === existingData.createdAt &&
+      typeof (existingData.createdAt as { toMillis?: unknown })?.toMillis !== 'function'
+    ) {
+      payload.createdAt = serverTimestamp();
+    }
+    debugPayload = payload;
     const updateRuleIssues = validateMaterialPayloadAgainstRules(payload, safeShopId, 'update');
     if (updateRuleIssues.length > 0) {
       throw new Error(`Invalid material update payload (${updateRuleIssues.join('; ')})`);
@@ -2858,6 +3054,7 @@ export async function updateShopMaterial(material: MaterialItem) {
           await updateDoc(matRef, payload);
         } catch (writeErr) {
           if (isFirestorePermissionDeniedError(writeErr)) {
+            tokenRefreshAttempted = true;
             try {
               await currentUser.getIdToken(true);
             } catch {
@@ -2899,7 +3096,29 @@ export async function updateShopMaterial(material: MaterialItem) {
       ...prev.filter((item) => item.id !== safeMatId),
     ]);
   } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, path);
+    let errorToReport: unknown = err;
+    if (isFirestorePermissionDeniedError(err) && debugPayload) {
+      try {
+        const provider = currentUser.providerData?.[0]?.providerId || 'unknown';
+        const diag = await diagnoseMaterialUpdatePermissionDenial({
+          safeShopId,
+          safeMatId,
+          path,
+          currentUid: currentUser.uid,
+          isAdmin,
+          emailVerified: Boolean(currentUser.emailVerified),
+          provider,
+          tokenRefreshAttempted,
+          payload: debugPayload,
+          fallbackExistingData: debugExistingData,
+        });
+        console.warn('[OPM Material Update Permission Diagnostic]', diag.details);
+        errorToReport = new Error(diag.message);
+      } catch {
+        // Fall back to original error if diagnostic read fails
+      }
+    }
+    handleFirestoreError(errorToReport, OperationType.UPDATE, path);
   }
 }
 
