@@ -564,3 +564,79 @@ test('11. Material idempotent update repairs legacy non-timestamp createdAt & tr
   assert.match(fsServiceSrc, /handleFirestoreError\((err|errorToReport),\s*lastWriteOp,\s*path\);/);
   assert.match(fsServiceSrc, /ownerUidMatchesServerShop:/);
 });
+
+test('12. Material and distributor product update rules allow unitConfig and match schema keys strictly', () => {
+  const rules = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+  const fsServiceSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/services/firestoreService.ts'),
+    'utf8'
+  );
+
+  const extractList = (src: string, marker: string): string[] => {
+    const i = src.indexOf(marker);
+    assert.notEqual(i, -1, `Marker not found: ${marker}`);
+    const start = src.indexOf('[', i);
+    const stop = src.indexOf(']', start);
+    return [...src.slice(start, stop).matchAll(/'([^']+)'/g)].map((m) => m[1]);
+  };
+
+  // Exact create & update key parity for shops/{shopId}/materials/{materialId}
+  const matRuleCreate = new Set(extractList(rules.slice(rules.indexOf('isValidMaterial')), 'hasOnly('));
+  const shopMatIdx = rules.indexOf('match /materials/{materialId}', rules.indexOf('match /shops/{shopId}'));
+  const shopMatBlock = rules.slice(shopMatIdx, rules.indexOf('// Orders', shopMatIdx));
+  const matRuleUpdate = new Set(extractList(shopMatBlock, 'affectedKeys().hasOnly('));
+  const svcCreate = new Set(extractList(fsServiceSrc, 'MATERIAL_RULE_ALLOWED_KEYS = new Set'));
+  const svcUpdate = new Set(extractList(fsServiceSrc, 'MATERIAL_RULE_UPDATE_ALLOWED_KEYS = new Set'));
+
+  assert.deepEqual([...svcCreate].filter((k) => !matRuleCreate.has(k)), []);
+  assert.deepEqual([...matRuleCreate].filter((k) => !svcCreate.has(k)), []);
+  assert.deepEqual([...svcUpdate].filter((k) => !matRuleUpdate.has(k)), []);
+  assert.deepEqual([...matRuleUpdate].filter((k) => !svcUpdate.has(k)), []);
+  assert.equal(matRuleUpdate.has('unitConfig'), true);
+  assert.equal(matRuleUpdate.has('id'), false);
+  assert.equal(matRuleUpdate.has('shopId'), false);
+
+  // Distributor product update rule must also allow unitConfig
+  const distRuleCreate = new Set(extractList(rules.slice(rules.indexOf('isValidDistributorProduct')), 'hasOnly('));
+  const distProdIdx = rules.indexOf('match /products/{productId}', rules.indexOf('match /distributors/{distributorId}'));
+  const distProdBlock = rules.slice(distProdIdx, rules.indexOf('// Wholesale Orders', distProdIdx));
+  const distRuleUpdate = new Set(extractList(distProdBlock, 'affectedKeys().hasOnly('));
+  assert.deepEqual(
+    [...distRuleCreate].filter((k) => !['id', 'distributorId', 'ownerUid'].includes(k) && !distRuleUpdate.has(k)),
+    []
+  );
+  assert.equal(distRuleUpdate.has('unitConfig'), true);
+
+  // Exact regression payload for reported live production document update
+  const ownerUid = 'WqmJSog1jPNEEsxg0AasYw2maG72';
+  const mat = makeBaseMaterial({
+    id: 'mat-my2z8yef-4-da87885cc5dc',
+    shopId: 'shop-1798202006242',
+    ownerUid,
+    unit: 'Kg',
+    unitConfig: {
+      purchaseUnit: 'Bag',
+      stockUnit: 'Kg',
+      sellingUnit: 'Kg',
+      wholesaleUnit: 'Bag',
+      retailUnit: 'Kg',
+      conversions: { Bag: 50 },
+      sellingUnits: [
+        { id: 'su-1', unit: 'Bag', conversionFactor: 50, price: 380, channel: 'both' },
+      ],
+    },
+  });
+  const { safeShopId, payload } = buildMaterialWritePayload(mat, 'update', ownerUid);
+  assert.equal('unitConfig' in payload, true);
+  assert.deepEqual(validateMaterialPayloadAgainstRules(payload, safeShopId, 'update'), []);
+  for (const k of Object.keys(payload)) {
+    assert.equal(matRuleUpdate.has(k), true, `firestore.rules update missing key: ${k}`);
+  }
+
+  // Ownership & approval security guards remain strictly enforced
+  assert.match(shopMatBlock, /get\(\/databases\/\$\(database\)\/documents\/shops\/\$\(shopId\)\)\.data\.ownerUid == request\.auth\.uid/);
+  assert.match(shopMatBlock, /isApprovedActiveShopDataForWrite\(get\(\/databases\/\$\(database\)\/documents\/shops\/\$\(shopId\)\)\.data\)/);
+  assert.equal(rules.includes('allow write: if true'), false);
+  assert.equal(rules.includes('allow read, write: if true'), false);
+});
+

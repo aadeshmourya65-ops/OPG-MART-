@@ -1069,7 +1069,7 @@ service cloud.firestore {
                 'deliveryAvailable', 'aiAssisted', 'aiPhotoshootUsed', 'photoshootStatus', 'bgMode', 'confirmedByRetailer', 'searchKeywords',
                 'mrp', 'purchaseRate', 'saleRate', 'basePrice', 'gstAmount', 'finalPrice',
                 'gstMode', 'gstInclusive', 'gstClassification', 'hsnCode',
-                'stock', 'gstPercent', 'listed', 'photoUrl', 'photoUrls', 'catalogPhotos', 'variants', 'ownerUid', 'createdAt', 'updatedAt'
+                'stock', 'gstPercent', 'listed', 'photoUrl', 'photoUrls', 'catalogPhotos', 'variants', 'unitConfig', 'ownerUid', 'createdAt', 'updatedAt'
               ])
             )
           );
@@ -1277,7 +1277,7 @@ service cloud.firestore {
                 'wholesalePrice', 'basePrice', 'gstAmount', 'finalPrice',
                 'gstMode', 'gstInclusive', 'gstClassification', 'hsnCode',
                 'stock', 'gstPercent', 'description', 'photoUrl', 'photoUrls',
-                'bgMode', 'aiPhotoshootUsed', 'photoshootStatus',
+                'bgMode', 'aiPhotoshootUsed', 'photoshootStatus', 'unitConfig',
                 'listed', 'createdAt', 'updatedAt'
               ])
             )
