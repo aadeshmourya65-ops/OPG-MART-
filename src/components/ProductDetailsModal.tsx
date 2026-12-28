@@ -32,6 +32,14 @@ import {
   resolveEffectiveVariantPricing,
   resolveEffectiveVariantStock,
 } from '../utils/productVariants';
+import {
+  type ProductSellingUnitOption,
+  calculateSellingUnitPricing,
+  canonicalizeUnitCode,
+  formatUnitConversionSummary,
+  getEffectiveProductSellingUnits,
+  getMasterUnitLabel,
+} from '../utils/unitSystem';
 import { preloadImageUrls } from '../utils/imageCache';
 import { CachedImage } from './CachedImage';
 import { MaterialArtwork } from './Illustrations';
@@ -47,13 +55,15 @@ interface ProductDetailsModalProps {
     product: MaterialItem,
     quantity: number,
     shop: Shop,
-    variant?: ProductVariant
+    variant?: ProductVariant,
+    sellingUnit?: ProductSellingUnitOption
   ) => void;
   onBuyNow: (
     product: MaterialItem,
     quantity: number,
     shop: Shop,
-    variant?: ProductVariant
+    variant?: ProductVariant,
+    sellingUnit?: ProductSellingUnitOption
   ) => void;
   onEditMaterial?: (product: MaterialItem) => void;
   onDeleteMaterial?: (product: MaterialItem) => Promise<void> | void;
@@ -91,6 +101,25 @@ export const ProductDetailsModal: React.FC<ProductDetailsModalProps> = ({
     );
   }, [variants, selectedVariantId]);
 
+  const sellingUnitOptions = useMemo(
+    () => (product ? getEffectiveProductSellingUnits(product) : []),
+    [product]
+  );
+  const hasMultiSellingUnits = sellingUnitOptions.length > 1 || Boolean(product?.unitConfig?.sellingUnits?.length);
+  const [selectedSellingUnitId, setSelectedSellingUnitId] = useState<string | null>(() => {
+    const def = sellingUnitOptions.find((u) => u.isDefault) || sellingUnitOptions[0];
+    return def?.id ?? null;
+  });
+  const selectedSellingUnit = useMemo(() => {
+    if (!hasMultiSellingUnits || sellingUnitOptions.length === 0) return null;
+    return (
+      sellingUnitOptions.find((u) => u.id === selectedSellingUnitId) ||
+      sellingUnitOptions.find((u) => u.isDefault) ||
+      sellingUnitOptions[0] ||
+      null
+    );
+  }, [hasMultiSellingUnits, sellingUnitOptions, selectedSellingUnitId]);
+
   const galleryItems = useMemo(
     () => resolveEffectiveProductGallery(product, selectedVariant),
     [product, selectedVariant]
@@ -111,12 +140,14 @@ export const ProductDetailsModal: React.FC<ProductDetailsModalProps> = ({
   useEffect(() => {
     const defaultVar = variants.find((v) => v.stock > 0) || variants[0];
     setSelectedVariantId(defaultVar?.id ?? null);
+    const defaultSu = sellingUnitOptions.find((u) => u.isDefault) || sellingUnitOptions[0];
+    setSelectedSellingUnitId(defaultSu?.id ?? null);
     setActiveIndex(0);
     setLightboxOpen(false);
     setZoomScale(1);
     setDraftQty(String(Math.max(1, initialQty)));
     setConfirmDelete(false);
-  }, [product?.id, initialQty, variants]);
+  }, [product?.id, initialQty, variants, sellingUnitOptions]);
 
   const safeActiveIndex = gallery.length > 0 ? Math.min(activeIndex, gallery.length - 1) : 0;
 
@@ -158,13 +189,62 @@ export const ProductDetailsModal: React.FC<ProductDetailsModalProps> = ({
 
   if (!product) return null;
 
-  const pricing = resolveEffectiveVariantPricing(product, selectedVariant);
-  const availableStock = resolveEffectiveVariantStock(product, selectedVariant);
+  const basePricing = resolveEffectiveVariantPricing(product, selectedVariant);
+  const stockUnitCode = canonicalizeUnitCode(
+    product.unitConfig?.stockUnit || product.unit,
+    product.unitConfig?.customUnits
+  );
+  const activeUnitCode = selectedSellingUnit
+    ? canonicalizeUnitCode(selectedSellingUnit.unit, product.unitConfig?.customUnits)
+    : canonicalizeUnitCode(product.unit, product.unitConfig?.customUnits);
+  const activeUnitLabel = getMasterUnitLabel(
+    activeUnitCode,
+    language,
+    product.unitConfig?.customUnits
+  );
+  const activeFactor =
+    selectedSellingUnit && selectedSellingUnit.conversionFactor > 0
+      ? selectedSellingUnit.conversionFactor
+      : 1;
+  const pricing = selectedSellingUnit
+    ? (() => {
+        const unitCalc = calculateSellingUnitPricing({
+          baseUnitEnteredPrice: basePricing.gstInclusive
+            ? basePricing.finalPrice
+            : basePricing.basePrice,
+          conversionFactor: activeFactor,
+          overrideEnteredPrice: selectedSellingUnit.price,
+          gstPercent: basePricing.gstPercent,
+          gstInclusive: basePricing.gstInclusive,
+        });
+        return {
+          ...basePricing,
+          basePrice:
+            typeof selectedSellingUnit.basePrice === 'number' &&
+            Number.isFinite(selectedSellingUnit.basePrice)
+              ? selectedSellingUnit.basePrice
+              : unitCalc.basePrice,
+          gstAmount:
+            typeof selectedSellingUnit.gstAmount === 'number' &&
+            Number.isFinite(selectedSellingUnit.gstAmount)
+              ? selectedSellingUnit.gstAmount
+              : unitCalc.gstAmount,
+          finalPrice:
+            typeof selectedSellingUnit.finalPrice === 'number' &&
+            Number.isFinite(selectedSellingUnit.finalPrice)
+              ? selectedSellingUnit.finalPrice
+              : unitCalc.finalPrice,
+        };
+      })()
+    : basePricing;
+  const rawStockInBase = resolveEffectiveVariantStock(product, selectedVariant);
+  const availableStock =
+    activeFactor > 0 ? Math.floor(rawStockInBase / activeFactor + 0.000001) : rawStockInBase;
   const inStock = selectedVariant
     ? availableStock > 0
     : variants.length > 0
       ? availableStock > 0
-      : isMaterialAvailable(product);
+      : isMaterialAvailable(product) && availableStock > 0;
   const parsedQty = Math.max(
     1,
     Math.min(Math.max(1, Math.floor(availableStock || 1)), Math.floor(Number(draftQty) || 1))
@@ -518,14 +598,57 @@ export const ProductDetailsModal: React.FC<ProductDetailsModalProps> = ({
                   </div>
                 )}
 
+                {hasMultiSellingUnits && sellingUnitOptions.length > 0 && (
+                  <div className="mt-3 space-y-1.5">
+                    <div className="text-[11px] font-bold text-slate-600">
+                      {isHi ? 'बिक्री इकाई चुनें:' : 'Select Selling Unit:'}{' '}
+                      <span className="text-[#2800B8]">{activeUnitLabel}</span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {sellingUnitOptions.map((opt) => {
+                        const isSel = selectedSellingUnit?.id === opt.id;
+                        const label = getMasterUnitLabel(
+                          opt.unit,
+                          language,
+                          product.unitConfig?.customUnits
+                        );
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => setSelectedSellingUnitId(opt.id)}
+                            className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer tabular-nums ${
+                              isSel
+                                ? 'border-[#2800B8] bg-[#2800B8] text-white shadow-xs'
+                                : 'border-slate-200 bg-white text-slate-800 hover:border-[#2800B8]/50'
+                            }`}
+                          >
+                            {label}
+                            {opt.conversionFactor > 1
+                              ? ` (${opt.conversionFactor} ${getMasterUnitLabel(
+                                  stockUnitCode,
+                                  language,
+                                  product.unitConfig?.customUnits
+                                )})`
+                              : ''}
+                            {typeof opt.finalPrice === 'number'
+                              ? ` · ₹${opt.finalPrice.toLocaleString('en-IN')}`
+                              : ''}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
                 <div className="mt-3 flex items-baseline justify-between gap-2">
                   <div>
                     <div className="flex flex-wrap items-baseline gap-1.5 tabular-nums">
                       <span className="font-display font-extrabold text-2xl text-[#2800B8]">
                         ₹{pricing.finalPrice.toLocaleString('en-IN')}
                       </span>
-                      <span className="text-xs font-semibold text-slate-500">/{product.unit}</span>
-                      {typeof product.mrp === 'number' && product.mrp > pricing.finalPrice && (
+                      <span className="text-xs font-semibold text-slate-500">/{activeUnitLabel}</span>
+                      {typeof product.mrp === 'number' && activeFactor === 1 && product.mrp > pricing.finalPrice && (
                         <>
                           <span className="text-xs font-semibold text-slate-400 line-through">
                             ₹{product.mrp.toLocaleString('en-IN')}
@@ -540,6 +663,17 @@ export const ProductDetailsModal: React.FC<ProductDetailsModalProps> = ({
                       {pricing.gstPercent > 0
                         ? `Incl. ${pricing.gstPercent}% GST (₹${pricing.gstAmount.toLocaleString('en-IN')})`
                         : '0% GST · Tax-Free / Nil Supply'}
+                      {activeFactor > 1 && (
+                        <span className="ml-1.5 font-semibold text-[#2800B8]">
+                          · {formatUnitConversionSummary(
+                            activeUnitCode,
+                            activeFactor,
+                            stockUnitCode,
+                            language,
+                            product.unitConfig?.customUnits
+                          )}
+                        </span>
+                      )}
                     </div>
                   </div>
                   <div className="text-right">
@@ -551,7 +685,7 @@ export const ProductDetailsModal: React.FC<ProductDetailsModalProps> = ({
                       {inStock
                         ? t('shopDetails.stockCount', {
                             count: availableStock.toLocaleString('en-IN'),
-                            unit: product.unit,
+                            unit: activeUnitLabel,
                           })
                         : t('shopDetails.outOfStockBadge')}
                     </span>
@@ -758,7 +892,7 @@ export const ProductDetailsModal: React.FC<ProductDetailsModalProps> = ({
                 <div className="pt-2 border-t border-slate-100 space-y-3">
                   <div className="flex items-center justify-between gap-3">
                     <span className="text-xs font-bold text-slate-700">
-                      {t('shopDetails.qtyPrompt', { unit: product.unit })}
+                      {t('shopDetails.qtyPrompt', { unit: activeUnitLabel })}
                     </span>
                     <div className="flex items-center gap-1.5 bg-slate-100 rounded-xl p-1">
                       <button
@@ -796,9 +930,15 @@ export const ProductDetailsModal: React.FC<ProductDetailsModalProps> = ({
                     <span>
                       {t('shopDetails.itemSubtotal', {
                         qty: parsedQty,
-                        unit: product.unit,
+                        unit: activeUnitLabel,
                       })}{' '}
                       (Incl. GST)
+                      {activeFactor > 1 && (
+                        <span className="ml-1 text-[10px] font-semibold text-[#2800B8]">
+                          = {Math.round(parsedQty * activeFactor * 100) / 100}{' '}
+                          {getMasterUnitLabel(stockUnitCode, language, product.unitConfig?.customUnits)}
+                        </span>
+                      )}
                     </span>
                     <strong className="text-[#2800B8] text-sm">
                       ₹{subtotalIncl.toLocaleString('en-IN')}
@@ -809,7 +949,13 @@ export const ProductDetailsModal: React.FC<ProductDetailsModalProps> = ({
                     <button
                       type="button"
                       onClick={() => {
-                        onAddToCart(product, parsedQty, shop, selectedVariant ?? undefined);
+                        onAddToCart(
+                          product,
+                          parsedQty,
+                          shop,
+                          selectedVariant ?? undefined,
+                          selectedSellingUnit ?? undefined
+                        );
                         onClose();
                       }}
                       className="min-h-[46px] rounded-2xl border border-[#2800B8] text-[#2800B8] hover:bg-indigo-50 font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 cursor-pointer"
@@ -821,7 +967,13 @@ export const ProductDetailsModal: React.FC<ProductDetailsModalProps> = ({
                       type="button"
                       onClick={() => {
                         onClose();
-                        onBuyNow(product, parsedQty, shop, selectedVariant ?? undefined);
+                        onBuyNow(
+                          product,
+                          parsedQty,
+                          shop,
+                          selectedVariant ?? undefined,
+                          selectedSellingUnit ?? undefined
+                        );
                       }}
                       className="min-h-[46px] rounded-2xl bg-[#2800B8] hover:bg-[#1E008C] text-white font-bold text-xs sm:text-sm cursor-pointer shadow-sm"
                     >

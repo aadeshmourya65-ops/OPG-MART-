@@ -34,6 +34,10 @@ import {
   startPerfTrace,
   subscribeResilientSnapshot,
 } from '../lib/firebase';
+import {
+  type ProductUnitConfig,
+  sanitizeProductUnitConfig,
+} from '../utils/unitSystem';
 import { isSupportedLanguage, type LanguageCode } from '../i18n/languages';
 import { inferDistrictAndStateFromPincode } from '../utils/pincodeDistrictHint';
 import { clearGeoAndDistanceCaches } from '../utils/geoAndPricing';
@@ -1875,6 +1879,10 @@ export function buildMaterialWritePayload(
     if (extras.cleanVariants.length > 0) {
       payload.variants = extras.cleanVariants;
     }
+    const cleanUnitCfgCreate = sanitizeProductUnitConfig(material.unitConfig);
+    if (cleanUnitCfgCreate) {
+      payload.unitConfig = cleanUnitCfgCreate;
+    }
     if (extras.cleanFeatures.length > 0) {
       payload.features = extras.cleanFeatures;
     }
@@ -2006,6 +2014,10 @@ export function buildMaterialWritePayload(
   if (material.hsnCode !== undefined) {
     payload.hsnCode = cleanUtf8String(material.hsnCode, 16);
   }
+  const cleanUnitCfgUpdate = sanitizeProductUnitConfig(material.unitConfig);
+  if (cleanUnitCfgUpdate) {
+    payload.unitConfig = cleanUnitCfgUpdate;
+  }
   return { safeShopId, safeMatId, extras, payload };
 }
 
@@ -2078,6 +2090,7 @@ const MATERIAL_RULE_ALLOWED_KEYS = new Set([
   'photoUrls',
   'catalogPhotos',
   'variants',
+  'unitConfig',
   'createdAt',
   'updatedAt',
 ]);
@@ -2131,6 +2144,7 @@ const MATERIAL_RULE_UPDATE_ALLOWED_KEYS = new Set([
   'photoUrls',
   'catalogPhotos',
   'variants',
+  'unitConfig',
   'ownerUid',
   'createdAt',
   'updatedAt',
@@ -2331,6 +2345,15 @@ export function validateMaterialPayloadAgainstRules(
           issues.push(`catalogPhotos[${idx}].sourceType invalid`);
         }
       });
+    }
+  }
+
+  if ('unitConfig' in payload) {
+    const uc = payload.unitConfig;
+    if (!uc || typeof uc !== 'object' || Array.isArray(uc)) {
+      issues.push('unitConfig must be a map');
+    } else if (Object.keys(uc as Record<string, unknown>).length > 8) {
+      issues.push('unitConfig exceeds 8 keys');
     }
   }
 
@@ -3065,6 +3088,7 @@ function mapMaterialDoc(
     photoUrls,
     catalogPhotos: catalogPhotos && catalogPhotos.length > 0 ? catalogPhotos : undefined,
     variants: variants && variants.length > 0 ? variants : undefined,
+    unitConfig: sanitizeProductUnitConfig(data.unitConfig as ProductUnitConfig | undefined),
   };
 }
 

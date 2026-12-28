@@ -194,8 +194,13 @@ export const OrderBillModal: React.FC<OrderBillModalProps> = ({
                         ) : null}
                       </div>
                       <div className="text-[11px] text-slate-500 tabular-nums">
-                        {t('common.qty')}: <strong className="text-slate-800">{item.quantityLabel}</strong> ·{' '}
-                        {isHi ? 'मूल' : 'Base'} ₹{item.amount.toLocaleString('en-IN')} + {t('common.gst')}{' '}
+                        {t('common.qty')}: <strong className="text-slate-800">{item.quantityLabel}</strong>
+                        {item.conversionFactor && item.conversionFactor > 1 && item.stockUnit && item.baseStockQty ? (
+                          <span className="ml-1 text-[10px] font-semibold text-[#1565C0]">
+                            (= {item.baseStockQty} {item.stockUnit})
+                          </span>
+                        ) : null}{' '}
+                        · {isHi ? 'मूल' : 'Base'} ₹{item.amount.toLocaleString('en-IN')} + {t('common.gst')}{' '}
                         {gstPct}% (₹{gstAmt.toLocaleString('en-IN')})
                       </div>
                       {gstPct > 0 && (

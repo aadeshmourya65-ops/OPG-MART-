@@ -65,7 +65,7 @@ export function buildOrderInvoiceHtml(order: Order, shop?: Shop): string {
         <tr>
           <td style="padding:10px 8px;border-bottom:1px solid #e2e8f0;color:#475569;">${index + 1}</td>
           <td style="padding:10px 8px;border-bottom:1px solid #e2e8f0;font-weight:700;color:#0f172a;">${escapeHtml(item.name)}${item.hsnCode ? `<div style="font-size:11px;font-weight:500;color:#64748b;">HSN: ${escapeHtml(item.hsnCode)}</div>` : ''}</td>
-          <td style="padding:10px 8px;border-bottom:1px solid #e2e8f0;color:#0f172a;font-weight:600;">${escapeHtml(item.quantityLabel)}</td>
+          <td style="padding:10px 8px;border-bottom:1px solid #e2e8f0;color:#0f172a;font-weight:600;">${escapeHtml(item.quantityLabel)}${item.conversionFactor && item.conversionFactor > 1 && item.stockUnit && item.baseStockQty ? `<div style="font-size:10px;font-weight:500;color:#64748b;">(= ${escapeHtml(item.baseStockQty)} ${escapeHtml(item.stockUnit)})</div>` : ''}</td>
           <td style="padding:10px 8px;border-bottom:1px solid #e2e8f0;text-align:right;color:#0f172a;">₹${item.amount.toLocaleString('en-IN')}</td>
           <td style="padding:10px 8px;border-bottom:1px solid #e2e8f0;text-align:right;color:#475569;">${escapeHtml(taxDetailText)}</td>
           <td style="padding:10px 8px;border-bottom:1px solid #e2e8f0;text-align:right;font-weight:700;color:#0f172a;">₹${lineTotal.toLocaleString('en-IN')}</td>

@@ -234,7 +234,7 @@ service cloud.firestore {
           'deliveryAvailable', 'aiAssisted', 'aiPhotoshootUsed', 'photoshootStatus', 'bgMode', 'confirmedByRetailer', 'searchKeywords',
           'mrp', 'purchaseRate', 'saleRate', 'basePrice', 'gstAmount', 'finalPrice',
           'gstMode', 'gstInclusive', 'gstClassification', 'hsnCode',
-          'stock', 'gstPercent', 'listed', 'photoUrl', 'photoUrls', 'catalogPhotos', 'variants',
+          'stock', 'gstPercent', 'listed', 'photoUrl', 'photoUrls', 'catalogPhotos', 'variants', 'unitConfig',
           'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
@@ -342,6 +342,7 @@ service cloud.firestore {
             && (!('photoUrls' in data.variants[0]) || (data.variants[0].photoUrls is list && data.variants[0].photoUrls.size() <= 6))
           ))
         ))
+        && (!('unitConfig' in data) || (data.unitConfig is map && data.unitConfig.size() <= 8))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -459,7 +460,7 @@ service cloud.firestore {
           'basePrice', 'gstAmount', 'finalPrice', 'gstMode', 'gstInclusive',
           'gstClassification', 'hsnCode',
           'stock', 'gstPercent', 'description', 'photoUrl', 'photoUrls',
-          'bgMode', 'aiPhotoshootUsed', 'photoshootStatus',
+          'bgMode', 'aiPhotoshootUsed', 'photoshootStatus', 'unitConfig',
           'listed', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
@@ -493,6 +494,7 @@ service cloud.firestore {
         && (!('bgMode' in data) || data.bgMode in ['white', 'transparent', 'original'])
         && (!('aiPhotoshootUsed' in data) || data.aiPhotoshootUsed is bool)
         && (!('photoshootStatus' in data) || data.photoshootStatus in ['none', 'studio-enhanced', 'ai-generated'])
+        && (!('unitConfig' in data) || (data.unitConfig is map && data.unitConfig.size() <= 8))
         && data.listed is bool
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;

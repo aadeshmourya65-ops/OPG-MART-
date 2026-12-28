@@ -1,6 +1,11 @@
 import type { CartItem, MaterialItem, ProductVariant } from '../types/opm';
 import { calculateProductGstPricing, resolveStoredProductGstPricing } from './gstCalculator';
 import {
+  type ProductSellingUnitOption,
+  calculateSellingUnitPricing,
+  canonicalizeUnitCode,
+} from './unitSystem';
+import {
   type VariantDimensionKey,
   getProductGalleryUrls,
   resolveUniversalCategoryProfile,
@@ -265,16 +270,74 @@ export function resolveEffectiveProductGallery(
   });
 }
 
-export function getCartLineKey(item: { materialId: string; variantId?: string }): string {
-  return item.variantId ? `${item.materialId}::${item.variantId}` : item.materialId;
+export function getCartLineKey(item: {
+  materialId: string;
+  variantId?: string;
+  sellingUnitId?: string;
+}): string {
+  const base = item.variantId ? `${item.materialId}::${item.variantId}` : item.materialId;
+  return item.sellingUnitId && item.sellingUnitId !== 'default'
+    ? `${base}@@${item.sellingUnitId}`
+    : base;
 }
 
 export function buildCartItemForProduct(
   material: MaterialItem,
   quantity: number,
-  variant?: ProductVariant | null
+  variant?: ProductVariant | null,
+  sellingUnit?: ProductSellingUnitOption | null
 ): CartItem {
-  const pricing = resolveEffectiveVariantPricing(material, variant);
+  const basePricing = resolveEffectiveVariantPricing(material, variant);
+  const qty = Math.max(1, Math.floor(quantity));
+  const stockUnit = canonicalizeUnitCode(
+    material.unitConfig?.stockUnit || material.unit,
+    material.unitConfig?.customUnits
+  );
+
+  let effectiveUnit = canonicalizeUnitCode(material.unit, material.unitConfig?.customUnits);
+  let effectivePricing = basePricing;
+  let conversionFactor = 1;
+  let sellingUnitId: string | undefined;
+  let sellingUnitLabel: string | undefined;
+
+  if (sellingUnit) {
+    conversionFactor =
+      typeof sellingUnit.conversionFactor === 'number' &&
+      Number.isFinite(sellingUnit.conversionFactor) &&
+      sellingUnit.conversionFactor > 0
+        ? sellingUnit.conversionFactor
+        : 1;
+    effectiveUnit = canonicalizeUnitCode(sellingUnit.unit, material.unitConfig?.customUnits);
+    sellingUnitId = sellingUnit.id;
+    sellingUnitLabel = sellingUnit.label || undefined;
+
+    const unitPricing = calculateSellingUnitPricing({
+      baseUnitEnteredPrice: basePricing.gstInclusive
+        ? basePricing.finalPrice
+        : basePricing.basePrice,
+      conversionFactor,
+      overrideEnteredPrice: sellingUnit.price,
+      gstPercent: basePricing.gstPercent,
+      gstInclusive: basePricing.gstInclusive,
+    });
+
+    effectivePricing = {
+      ...basePricing,
+      basePrice:
+        typeof sellingUnit.basePrice === 'number' && Number.isFinite(sellingUnit.basePrice)
+          ? sellingUnit.basePrice
+          : unitPricing.basePrice,
+      gstAmount:
+        typeof sellingUnit.gstAmount === 'number' && Number.isFinite(sellingUnit.gstAmount)
+          ? sellingUnit.gstAmount
+          : unitPricing.gstAmount,
+      finalPrice:
+        typeof sellingUnit.finalPrice === 'number' && Number.isFinite(sellingUnit.finalPrice)
+          ? sellingUnit.finalPrice
+          : unitPricing.finalPrice,
+    };
+  }
+
   const displayName =
     variant && variant.label
       ? `${material.name} (${variant.label})`
@@ -288,13 +351,18 @@ export function buildCartItemForProduct(
     name: displayName.slice(0, 160),
     company: material.company,
     type: material.type,
-    unit: material.unit,
-    pricePerUnit: pricing.basePrice,
-    basePrice: pricing.basePrice,
-    finalPrice: pricing.finalPrice,
-    gstInclusive: pricing.gstInclusive,
-    gstPercent: pricing.gstPercent,
+    unit: effectiveUnit,
+    pricePerUnit: effectivePricing.basePrice,
+    basePrice: effectivePricing.basePrice,
+    finalPrice: effectivePricing.finalPrice,
+    gstInclusive: effectivePricing.gstInclusive,
+    gstPercent: effectivePricing.gstPercent,
     hsnCode: material.hsnCode,
-    quantity: Math.max(1, Math.floor(quantity)),
+    quantity: qty,
+    ...(sellingUnitId ? { sellingUnitId } : {}),
+    ...(sellingUnitLabel ? { sellingUnitLabel } : {}),
+    conversionFactor,
+    stockUnit,
+    stockQtyToDeduct: Math.round(qty * conversionFactor * 10000) / 10000,
   };
 }

@@ -31,6 +31,10 @@ import {
   subscribeResilientSnapshot,
 } from '../lib/firebase';
 import {
+  type ProductUnitConfig,
+  sanitizeProductUnitConfig,
+} from '../utils/unitSystem';
+import {
   Distributor,
   DistributorProduct,
   Shop,
@@ -169,6 +173,7 @@ function mapDistributorProductDoc(
       data.photoshootStatus === 'ai-generated'
         ? data.photoshootStatus
         : undefined,
+    unitConfig: sanitizeProductUnitConfig(data.unitConfig as ProductUnitConfig | undefined),
     listed: data.listed === undefined ? true : Boolean(data.listed),
   };
 }
@@ -1098,6 +1103,10 @@ export async function addDistributorProduct(product: DistributorProduct) {
     if (media.photoshootStatus) {
       payload.photoshootStatus = media.photoshootStatus;
     }
+    const cleanDistUnitCfg = sanitizeProductUnitConfig(product.unitConfig);
+    if (cleanDistUnitCfg) {
+      payload.unitConfig = cleanDistUnitCfg;
+    }
     const prodRef = doc(db, 'distributors', safeDistId, 'products', safeProdId);
     let hasAttemptedCreate = false;
     await executeFirestoreWithRetry(
@@ -1212,6 +1221,10 @@ export async function updateDistributorProduct(product: DistributorProduct) {
     }
     if (product.hsnCode !== undefined) {
       payload.hsnCode = cleanString(product.hsnCode, 16);
+    }
+    const cleanDistUnitCfgUpdate = sanitizeProductUnitConfig(product.unitConfig);
+    if (cleanDistUnitCfgUpdate) {
+      payload.unitConfig = cleanDistUnitCfgUpdate;
     }
     await executeFirestoreWithRetry(
       () => updateDoc(prodRef, payload),

@@ -702,6 +702,9 @@ export interface CustomerOrderGstCartItemInput {
   gstInclusive?: boolean;
   quantity: number;
   hsnCode?: string;
+  conversionFactor?: number;
+  stockUnit?: string;
+  stockQtyToDeduct?: number;
 }
 
 export function computeCustomerOrderGstSummary(params: {
@@ -758,6 +761,29 @@ export function computeCustomerOrderGstSummary(params: {
       ...(item.hsnCode && String(item.hsnCode).trim()
         ? { hsnCode: String(item.hsnCode).trim() }
         : {}),
+      ...(item.unit && String(item.unit).trim()
+        ? { unitCode: String(item.unit).trim() }
+        : {}),
+      ...(typeof item.conversionFactor === 'number' &&
+      Number.isFinite(item.conversionFactor) &&
+      item.conversionFactor > 0
+        ? { conversionFactor: item.conversionFactor }
+        : {}),
+      ...(item.stockUnit && String(item.stockUnit).trim()
+        ? { stockUnit: String(item.stockUnit).trim() }
+        : {}),
+      ...(typeof item.stockQtyToDeduct === 'number' &&
+      Number.isFinite(item.stockQtyToDeduct) &&
+      item.stockQtyToDeduct > 0
+        ? { baseStockQty: item.stockQtyToDeduct }
+        : typeof item.conversionFactor === 'number' &&
+            Number.isFinite(item.conversionFactor) &&
+            item.conversionFactor > 0
+          ? {
+              baseStockQty:
+                Math.round(item.quantity * item.conversionFactor * 10000) / 10000,
+            }
+          : {}),
     };
   });
 

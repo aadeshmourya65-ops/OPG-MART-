@@ -290,6 +290,11 @@ export const ConfirmOrderView: React.FC<ConfirmOrderViewProps> = ({
                 <div className="min-w-0">
                   <p className="font-bold text-sm text-slate-900 truncate">
                     {item.name} ({item.quantity} {item.unit})
+                    {item.conversionFactor && item.conversionFactor > 1 && item.stockUnit ? (
+                      <span className="ml-1.5 text-[11px] font-semibold text-[#1565C0]">
+                        = {Math.round(item.quantity * item.conversionFactor * 100) / 100} {item.stockUnit}
+                      </span>
+                    ) : null}
                   </p>
                   {item.variantLabel && (
                     <p className="text-[11px] font-semibold text-[#1565C0]">

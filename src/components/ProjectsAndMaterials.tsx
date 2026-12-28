@@ -89,6 +89,13 @@ import {
   resolveCategoryIdFromShopType,
 } from '../utils/shopCategories';
 import {
+  type ProductUnitConfig,
+  canonicalizeUnitCode,
+  mergeUniqueUnits,
+  sanitizeProductUnitConfig,
+} from '../utils/unitSystem';
+import { SearchableUnitPicker, SellingUnitSystemEditor } from './SellingUnitSystemEditor';
+import {
   type GeneratedStudioShot,
   buildSingleBatchStudioShot,
   generateStudioCatalogShoot,
@@ -970,6 +977,9 @@ export const AddMaterialView: React.FC<AddMaterialViewProps> = ({
       previewUrl: v.photoUrl,
     }));
   });
+  const [unitConfig, setUnitConfig] = useState<ProductUnitConfig | undefined>(
+    () => editingMaterial?.unitConfig
+  );
 
   const [aiScanning, setAiScanning] = useState(false);
   const [aiScanSource, setAiScanSource] = useState<'photos' | 'link' | 'name' | null>(null);
@@ -1232,17 +1242,14 @@ export const AddMaterialView: React.FC<AddMaterialViewProps> = ({
   }, [formConfig.productTypeOptions, type]);
 
   const mergedUnits = useMemo(() => {
-    const list = new Set<string>();
-    categoryProfile.recommendedUnits.forEach((u) => {
-      if (u.trim()) list.add(u.trim());
-    });
-    formConfig.unitOptions.forEach((u) => {
-      if (u.trim()) list.add(u.trim());
-    });
-    UNIVERSAL_UNITS.forEach((u) => list.add(u));
-    if (unit.trim()) list.add(unit.trim());
-    return Array.from(list);
-  }, [categoryProfile.recommendedUnits, formConfig.unitOptions, unit]);
+    return mergeUniqueUnits(
+      categoryProfile.recommendedUnits,
+      formConfig.unitOptions,
+      UNIVERSAL_UNITS,
+      unit.trim() ? [unit.trim()] : [],
+      unitConfig?.customUnits?.map((c) => c.code) || []
+    );
+  }, [categoryProfile.recommendedUnits, formConfig.unitOptions, unit, unitConfig]);
 
   // Pre-fill form when editing an existing product
   useEffect(() => {
@@ -1269,7 +1276,8 @@ export const AddMaterialView: React.FC<AddMaterialViewProps> = ({
       setPackagingDetails(editingMaterial.packagingDetails || '');
       setAdditionalInfo(editingMaterial.additionalInfo || '');
       setProductSourceUrl(editingMaterial.productSourceUrl || '');
-      setUnit(editingMaterial.unit || formConfig.defaultUnit || 'Piece');
+      setUnit(canonicalizeUnitCode(editingMaterial.unit || formConfig.defaultUnit || 'Piece', editingMaterial.unitConfig?.customUnits));
+      setUnitConfig(editingMaterial.unitConfig);
       setPurchaseRate(
         editingMaterial.purchaseRate > 0 ? String(editingMaterial.purchaseRate) : ''
       );
@@ -2837,7 +2845,15 @@ export const AddMaterialView: React.FC<AddMaterialViewProps> = ({
         barcodeFormat: resolvedBarcodeFmt || undefined,
         mrp: validMrp,
         bgMode: resolvedBgMode,
-        unit: cleanUnit.slice(0, 20),
+        unit: canonicalizeUnitCode(cleanUnit, unitConfig?.customUnits).slice(0, 32),
+        unitConfig: sanitizeProductUnitConfig(
+          unitConfig
+            ? {
+                ...unitConfig,
+                sellingUnit: unitConfig.sellingUnit || canonicalizeUnitCode(cleanUnit, unitConfig?.customUnits),
+              }
+            : undefined
+        ),
         color: color.trim() ? color.trim().slice(0, 60) : undefined,
         material: materialText.trim() ? materialText.trim().slice(0, 80) : undefined,
         size: sizeText.trim() ? sizeText.trim().slice(0, 80) : undefined,
@@ -2956,6 +2972,7 @@ export const AddMaterialView: React.FC<AddMaterialViewProps> = ({
         setCoverShotId(null);
         setSelectedCompareShotId(null);
         setDraftVariants([]);
+        setUnitConfig(undefined);
         setActivePhotoIndex(0);
         setAiScanResult(null);
         setSmartNameResult(null);
@@ -4478,21 +4495,22 @@ export const AddMaterialView: React.FC<AddMaterialViewProps> = ({
             priceBadge={isHi ? 'विक्रेता द्वारा निर्धारित (अति आवश्यक)' : 'Confirm Selling Price (Required)'}
             extraFieldsSlot={
               <>
-                <label className="block">
-                  <span className="sr-only">{t('product.unitLabel')}</span>
-                  <select
+                <div className="block">
+                  <SearchableUnitPicker
                     value={unit}
-                    onChange={(e) => setUnit(e.target.value)}
-                    className="w-full px-3 py-2.5 rounded-xl border border-[#CFE2FF] bg-white text-sm font-semibold text-slate-900 outline-none focus:border-[#1565C0]"
-                  >
-                    <option value="">{t('product.unitLabel')}</option>
-                    {mergedUnits.map((u) => (
-                      <option key={u} value={u}>
-                        {u}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                    onChange={(nextUnit) => {
+                      const canonical = canonicalizeUnitCode(nextUnit, unitConfig?.customUnits);
+                      setUnit(canonical);
+                      if (unitConfig) {
+                        setUnitConfig({ ...unitConfig, sellingUnit: canonical });
+                      }
+                    }}
+                    category={type || selectedShopCat || shopType}
+                    customUnits={unitConfig?.customUnits}
+                    language={language}
+                    compact
+                  />
+                </div>
 
                 <label className="block">
                   <span className="sr-only">{t('product.stockLabel')}</span>
@@ -4512,6 +4530,21 @@ export const AddMaterialView: React.FC<AddMaterialViewProps> = ({
                 </label>
               </>
             }
+          />
+
+          {/* Advanced Selling Unit System (Purchase/Stock/Selling/Wholesale/Retail, Conversions, Multi-Price, Custom Units) */}
+          <SellingUnitSystemEditor
+            primaryUnit={unit || 'Piece'}
+            onPrimaryUnitChange={(nextUnit) => setUnit(canonicalizeUnitCode(nextUnit, unitConfig?.customUnits))}
+            unitConfig={unitConfig}
+            onUnitConfigChange={setUnitConfig}
+            category={type || selectedShopCat || shopType}
+            saleRate={Math.max(0, Number(saleRate) || 0)}
+            stock={Math.max(0, Number(stock) || 0)}
+            gstPercent={Math.max(0, Number(gstPercent) || 0)}
+            gstInclusive={gstInclusive}
+            language={language}
+            mode="retail"
           />
 
           {/* Multi-Variant Editor (Color, Size, RAM, Storage, Material, Weight with Price/Stock/Photo) */}

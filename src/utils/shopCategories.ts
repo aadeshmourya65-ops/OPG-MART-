@@ -1,5 +1,6 @@
 import { SUPPORTED_LANGUAGE_CODES, type LanguageCode } from '../i18n/languages';
 import { getLoadedLocaleBundle, getLocalizedValueFromBundle } from '../i18n/localeRegistry';
+import { getMasterUnitLabel } from './unitSystem';
 
 export interface ShopCategoryDefinition {
   id: string;
@@ -588,9 +589,9 @@ export function getLocalizedUnitLabel(unit: string, lang: LanguageCode = 'en'): 
     if (lang === 'en') return 'Piece';
     return getLocalizedValueFromBundle(lang, 'units', 'Piece') || 'Piece';
   }
-  if (lang === 'hi') return UNIT_HI_MAP[clean] || clean;
-  if (lang === 'en') return clean;
-  return getLocalizedValueFromBundle(lang, 'units', clean) || clean;
+  if (lang === 'hi') return getMasterUnitLabel(clean, 'hi');
+  if (lang === 'en') return UNIT_HI_MAP[clean] ? clean : getMasterUnitLabel(clean, 'en');
+  return getLocalizedValueFromBundle(lang, 'units', clean) || getMasterUnitLabel(clean, 'en');
 }
 
 export function getLocalizedProductCategoryLabel(
@@ -1076,7 +1077,7 @@ export function getProductFormConfig(
         quantityPlaceholder: isHi ? 'जैसे १ बोतल, १ पत्ता (१० गोलियाँ)' : 'e.g. 1 Bottle, 1 Strip (10 Tabs)',
         defaultQuantityLabel: isHi ? '१ पैक' : '1 Pack',
         unitLabel: isHi ? 'इकाई' : 'Unit',
-        unitOptions: ['Strip', 'Bottle', 'Box', 'Piece', 'Pack'],
+        unitOptions: ['Strip', 'Tablet', 'Bottle', 'Box', 'Piece', 'Packet'],
         defaultUnit: 'Pack',
         priceLabel: isHi ? 'बिक्री मूल्य (₹) *' : 'Selling Price (MRP/Sale ₹) *',
         purchasePriceLabel: isHi ? 'खरीद मूल्य (₹)' : 'Purchase Price (₹)',
@@ -1115,7 +1116,7 @@ export function getProductFormConfig(
         quantityPlaceholder: isHi ? 'जैसे ६ कॉपियों का पैक, १० पेन बॉक्स' : 'e.g. Pack of 6 Notebooks, Box of 10 Pens',
         defaultQuantityLabel: isHi ? '१ पीस' : '1 Piece',
         unitLabel: isHi ? 'इकाई' : 'Unit',
-        unitOptions: ['Piece', 'Pack', 'Dozen', 'Box', 'Set'],
+        unitOptions: ['Piece', 'Packet', 'Dozen', 'Box', 'Set', 'Ream'],
         defaultUnit: 'Piece',
         priceLabel: isHi ? 'बिक्री मूल्य (₹) *' : 'Selling Price (₹) *',
         purchasePriceLabel: isHi ? 'खरीद मूल्य (₹)' : 'Purchase Price (₹)',
@@ -1154,7 +1155,7 @@ export function getProductFormConfig(
         quantityPlaceholder: isHi ? 'जैसे ५० ग्राम जार, १०० मिली बोतल' : 'e.g. 50g Jar, 100ml Bottle',
         defaultQuantityLabel: isHi ? '१ पैक' : '1 Pack',
         unitLabel: isHi ? 'इकाई' : 'Unit',
-        unitOptions: ['Piece', 'Pack', 'Bottle', 'Set', 'Box'],
+        unitOptions: ['Piece', 'Packet', 'Bottle', 'Tube', 'Set', 'Box'],
         defaultUnit: 'Piece',
         priceLabel: isHi ? 'बिक्री मूल्य (₹) *' : 'Selling Price (₹) *',
         purchasePriceLabel: isHi ? 'खरीद मूल्य (₹)' : 'Purchase Price (₹)',
@@ -1232,7 +1233,7 @@ export function getProductFormConfig(
         quantityPlaceholder: isHi ? 'जैसे ५० किग्रा बोरी / १००० ईंटें' : 'e.g. 50 Kg Bag / 1000 Bricks',
         defaultQuantityLabel: isHi ? '५० किग्रा बोरी' : '50 Kg Bag',
         unitLabel: isHi ? 'इकाई' : 'Unit',
-        unitOptions: ['Bag', 'Pcs', 'kg', 'Ton', 'Sq.Ft', 'Box'],
+        unitOptions: ['Bag', 'Piece', 'Kg', 'Quintal', 'Ton', 'Sq.Ft', 'Cu.Ft', 'Box', 'Bundle'],
         defaultUnit: 'Bag',
         priceLabel: isHi ? 'बिक्री दर (₹) *' : 'Sale Rate (₹) *',
         purchasePriceLabel: isHi ? 'खरीद दर (₹)' : 'Purchase Rate (₹)',

@@ -7,6 +7,13 @@ import {
   suggestGstClassification,
 } from '../utils/gstCalculator';
 import { ProductGstCalculatorCard } from './ProductGstCalculatorCard';
+import { SearchableUnitPicker, SellingUnitSystemEditor } from './SellingUnitSystemEditor';
+import {
+  type ProductUnitConfig,
+  canonicalizeUnitCode,
+  getMasterUnitLabel,
+  sanitizeProductUnitConfig,
+} from '../utils/unitSystem';
 import { signInWithPopup } from 'firebase/auth';
 import {
   AlertTriangle,
@@ -2567,36 +2574,8 @@ interface DistributorCatalogViewProps {
   onDeleteProduct: (productId: string) => Promise<void>;
 }
 
-const WHOLESALE_UNITS = [
-  'Bag',
-  'Ton',
-  'Kg',
-  'Piece',
-  '1000 Pcs',
-  'Trolley',
-  'Sq.Ft',
-  'Litre',
-  'Box',
-  'Bundle',
-  'Carton',
-] as const;
-
 function getLocalizedUnitLabel(unit: string, isHi: boolean): string {
-  if (!isHi) return unit;
-  const map: Record<string, string> = {
-    Bag: 'बोरी',
-    Ton: 'टन',
-    Kg: 'किग्रा',
-    Piece: 'पीस',
-    '1000 Pcs': '1000 पीस',
-    Trolley: 'ट्रॉली',
-    'Sq.Ft': 'वर्ग फुट',
-    Litre: 'लीटर',
-    Box: 'बॉक्स',
-    Bundle: 'बंडल',
-    Carton: 'कार्टन',
-  };
-  return map[unit] || unit;
+  return getMasterUnitLabel(unit, isHi ? 'hi' : 'en');
 }
 
 interface DistributorDraftPhoto {
@@ -2654,6 +2633,7 @@ export const DistributorCatalogView: React.FC<DistributorCatalogViewProps> = ({
   const [name, setName] = useState(prodDraft?.name || '');
   const [brand, setBrand] = useState(prodDraft?.brand || '');
   const [unit, setUnit] = useState(prodDraft?.unit || 'Bag');
+  const [unitConfig, setUnitConfig] = useState<ProductUnitConfig | undefined>(undefined);
   const [minOrderQty, setMinOrderQty] = useState(prodDraft?.minOrderQty || '10');
   const [wholesalePrice, setWholesalePrice] = useState(prodDraft?.wholesalePrice || '');
   const [stock, setStock] = useState(prodDraft?.stock || '500');
@@ -2787,6 +2767,7 @@ export const DistributorCatalogView: React.FC<DistributorCatalogViewProps> = ({
     setName('');
     setBrand('');
     setUnit('Bag');
+    setUnitConfig(undefined);
     setMinOrderQty('10');
     setWholesalePrice('');
     setStock('500');
@@ -2835,7 +2816,8 @@ export const DistributorCatalogView: React.FC<DistributorCatalogViewProps> = ({
     setDistBarcode(p.barcode || '');
     setDistSku(p.sku || '');
     setDistBarcodeFormat(p.barcodeFormat || '');
-    setUnit(p.unit);
+    setUnit(canonicalizeUnitCode(p.unit, p.unitConfig?.customUnits));
+    setUnitConfig(p.unitConfig);
     setMinOrderQty(String(p.minOrderQty || 1));
     setWholesalePrice(
       String(resolved.gstInclusive ? resolved.finalPrice : resolved.basePrice)
@@ -3322,7 +3304,17 @@ export const DistributorCatalogView: React.FC<DistributorCatalogViewProps> = ({
         barcodeFormat: distBarcodeFormat.trim()
           ? distBarcodeFormat.trim().slice(0, 32)
           : undefined,
-        unit: unit.trim() || 'Piece',
+        unit: canonicalizeUnitCode(unit.trim() || 'Piece', unitConfig?.customUnits).slice(0, 24),
+        unitConfig: sanitizeProductUnitConfig(
+          unitConfig
+            ? {
+                ...unitConfig,
+                wholesaleUnit:
+                  unitConfig.wholesaleUnit ||
+                  canonicalizeUnitCode(unit.trim() || 'Piece', unitConfig?.customUnits),
+              }
+            : undefined
+        ),
         minOrderQty: Math.max(1, Number(minOrderQty) || 1),
         wholesalePrice: pricing.basePrice,
         basePrice: pricing.basePrice,
@@ -3996,20 +3988,24 @@ export const DistributorCatalogView: React.FC<DistributorCatalogViewProps> = ({
               priceBadge={isHi ? 'स्वचालित B2B GST प्रणाली' : 'Auto B2B GST Engine'}
               extraFieldsSlot={
                 <>
-                  <label className="block">
-                    <span className="sr-only">{isHi ? 'इकाई' : 'Unit'}</span>
-                    <select
+                  <div className="block">
+                    <SearchableUnitPicker
                       value={unit}
-                      onChange={(e) => setUnit(e.target.value)}
-                      className="w-full px-3 py-2.5 rounded-xl border border-[#CFE2FF] bg-white focus:border-[#1565C0] text-sm font-semibold text-[#172B4D] outline-none"
-                    >
-                      {WHOLESALE_UNITS.map((u) => (
-                        <option key={u} value={u}>
-                          {getLocalizedUnitLabel(u, isHi)}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                      onChange={(nextUnit) => {
+                        const canonical = canonicalizeUnitCode(nextUnit, unitConfig?.customUnits);
+                        setUnit(canonical);
+                        if (unitConfig) {
+                          setUnitConfig({ ...unitConfig, wholesaleUnit: canonical });
+                        }
+                      }}
+                      category={
+                        SHOP_CATEGORIES.find((c) => c.id === categoryId)?.displayValue || categoryId
+                      }
+                      customUnits={unitConfig?.customUnits}
+                      language={isHi ? 'hi' : 'en'}
+                      compact
+                    />
+                  </div>
                   <label className="block">
                     <span className="sr-only">{t('product.stockLabel')}</span>
                     <div className="flex items-center rounded-xl border border-[#CFE2FF] bg-white px-2.5">
@@ -4029,6 +4025,20 @@ export const DistributorCatalogView: React.FC<DistributorCatalogViewProps> = ({
               }
             />
           </div>
+
+          <SellingUnitSystemEditor
+            primaryUnit={unit || 'Bag'}
+            onPrimaryUnitChange={(nextUnit) => setUnit(canonicalizeUnitCode(nextUnit, unitConfig?.customUnits))}
+            unitConfig={unitConfig}
+            onUnitConfigChange={setUnitConfig}
+            category={SHOP_CATEGORIES.find((c) => c.id === categoryId)?.displayValue || categoryId}
+            saleRate={Math.max(0, Number(wholesalePrice) || 0)}
+            stock={Math.max(0, Number(stock) || 0)}
+            gstPercent={Math.max(0, Number(gstPercent) || 0)}
+            gstInclusive={gstInclusive}
+            language={isHi ? 'hi' : 'en'}
+            mode="wholesale"
+          />
 
           <label className="block">
             <span className="text-xs font-bold text-[#172B4D]">{t('dist.moqLabel')}</span>

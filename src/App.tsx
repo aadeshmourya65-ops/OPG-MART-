@@ -4249,19 +4249,25 @@ export default function App() {
   };
 
   const handleSetShopCartQty = useCallback(
-    (material: MaterialItem, quantity: number, variant?: ProductVariant) => {
+    (
+      material: MaterialItem,
+      quantity: number,
+      variant?: ProductVariant,
+      sellingUnit?: import('./utils/unitSystem').ProductSellingUnitOption
+    ) => {
       setCart((prev) => {
         const filtered = prev.filter((i) => i.shopId === material.shopId);
         const nextQty = Math.max(0, Math.floor(quantity));
         const targetKey = getCartLineKey({
           materialId: material.id,
           variantId: variant?.id,
+          sellingUnitId: sellingUnit?.id,
         });
         const existing = filtered.find((i) => getCartLineKey(i) === targetKey);
         if (nextQty <= 0) {
           return filtered.filter((i) => getCartLineKey(i) !== targetKey);
         }
-        const nextLine = buildCartItemForProduct(material, nextQty, variant);
+        const nextLine = buildCartItemForProduct(material, nextQty, variant, sellingUnit);
         if (existing) {
           return filtered.map((i) =>
             getCartLineKey(i) === targetKey ? { ...nextLine, quantity: nextQty } : i
@@ -4275,11 +4281,12 @@ export default function App() {
 
   const handleSetCartItemQty = useCallback((lineKeyOrMaterialId: string, quantity: number) => {
     const nextQty = Math.max(0, Math.floor(quantity));
-    const hasVariantSep = lineKeyOrMaterialId.includes('::');
+    const hasCompositeSep =
+      lineKeyOrMaterialId.includes('::') || lineKeyOrMaterialId.includes('@@');
     setCart((prev) =>
       prev
         .map((item) => {
-          const matches = hasVariantSep
+          const matches = hasCompositeSep
             ? getCartLineKey(item) === lineKeyOrMaterialId
             : item.materialId === lineKeyOrMaterialId;
           return matches ? { ...item, quantity: nextQty } : item;
@@ -4308,16 +4315,18 @@ export default function App() {
     material: MaterialItem,
     quantity: number,
     shop: Shop,
-    variant?: ProductVariant
+    variant?: ProductVariant,
+    sellingUnit?: import('./utils/unitSystem').ProductSellingUnitOption
   ) => {
     setDirectoryBrowseMode(false);
     setSelectedShopId(shop.id);
-    handleSetShopCartQty(material, quantity, variant);
-    const labelSuffix = variant?.label ? ` (${variant.label})` : '';
+    handleSetShopCartQty(material, quantity, variant, sellingUnit);
+    const labelSuffix = [variant?.label, sellingUnit?.unit].filter(Boolean).join(' · ');
+    const formattedSuffix = labelSuffix ? ` (${labelSuffix})` : '';
     showToast(
       isHi
-        ? `${material.name}${labelSuffix} कार्ट में जोड़ा गया`
-        : `Added ${material.name}${labelSuffix} to cart`
+        ? `${material.name}${formattedSuffix} कार्ट में जोड़ा गया`
+        : `Added ${material.name}${formattedSuffix} to cart`
     );
   };
 
@@ -4325,12 +4334,13 @@ export default function App() {
     material: MaterialItem,
     quantity: number,
     shop: Shop,
-    variant?: ProductVariant
+    variant?: ProductVariant,
+    sellingUnit?: import('./utils/unitSystem').ProductSellingUnitOption
   ) => {
     const nextQty = Math.max(1, Math.floor(quantity));
     setDirectoryBrowseMode(false);
     setSelectedShopId(shop.id);
-    setCart([buildCartItemForProduct(material, nextQty, variant)]);
+    setCart([buildCartItemForProduct(material, nextQty, variant, sellingUnit)]);
     navigate('confirm-order');
   };
 
@@ -8140,22 +8150,22 @@ export default function App() {
                   ?.quantity ?? 1
               }
               onClose={() => setSmartSearchProduct(null)}
-              onAddToCart={(prod, qty, targetShop, selectedVar) => {
+              onAddToCart={(prod, qty, targetShop, selectedVar, sellingUnit) => {
                 if (isOutside15Km) {
                   setSmartSearchProduct(null);
                   handleOpenDirectoryShop(targetShop);
                   return;
                 }
-                handleAddProductToCart(prod, qty, targetShop, selectedVar);
+                handleAddProductToCart(prod, qty, targetShop, selectedVar, sellingUnit);
                 setSmartSearchProduct(null);
               }}
-              onBuyNow={(prod, qty, targetShop, selectedVar) => {
+              onBuyNow={(prod, qty, targetShop, selectedVar, sellingUnit) => {
                 if (isOutside15Km) {
                   setSmartSearchProduct(null);
                   handleOpenDirectoryShop(targetShop);
                   return;
                 }
-                handleQuickBuyProduct(prod, qty, targetShop, selectedVar);
+                handleQuickBuyProduct(prod, qty, targetShop, selectedVar, sellingUnit);
                 setSmartSearchProduct(null);
               }}
             />

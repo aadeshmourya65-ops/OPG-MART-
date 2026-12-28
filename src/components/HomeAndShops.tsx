@@ -160,13 +160,15 @@ interface HomeDashboardProps {
     product: MaterialItem,
     quantity: number,
     shop: Shop,
-    variant?: ProductVariant
+    variant?: ProductVariant,
+    sellingUnit?: import('../utils/unitSystem').ProductSellingUnitOption
   ) => void;
   onQuickBuyProduct?: (
     product: MaterialItem,
     quantity: number,
     shop: Shop,
-    variant?: ProductVariant
+    variant?: ProductVariant,
+    sellingUnit?: import('../utils/unitSystem').ProductSellingUnitOption
   ) => void;
   onOpenNewOrderModal: () => void;
   onShowSupport: () => void;
@@ -2138,17 +2140,17 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
             )?.quantity ?? 1
           }
           onClose={() => setInspectedHomeProduct(null)}
-          onAddToCart={(prod, qty, targetShop, selectedVar) => {
+          onAddToCart={(prod, qty, targetShop, selectedVar, sellingUnit) => {
             if (onAddProductToCart) {
-              onAddProductToCart(prod, qty, targetShop, selectedVar);
+              onAddProductToCart(prod, qty, targetShop, selectedVar, sellingUnit);
             } else {
               onSelectShop(targetShop);
             }
             setInspectedHomeProduct(null);
           }}
-          onBuyNow={(prod, qty, targetShop, selectedVar) => {
+          onBuyNow={(prod, qty, targetShop, selectedVar, sellingUnit) => {
             if (onQuickBuyProduct) {
-              onQuickBuyProduct(prod, qty, targetShop, selectedVar);
+              onQuickBuyProduct(prod, qty, targetShop, selectedVar, sellingUnit);
             } else {
               onSelectShop(targetShop);
             }
@@ -2198,13 +2200,15 @@ interface NearbyShopsViewProps {
     product: MaterialItem,
     quantity: number,
     shop: Shop,
-    variant?: ProductVariant
+    variant?: ProductVariant,
+    sellingUnit?: import('../utils/unitSystem').ProductSellingUnitOption
   ) => void;
   onQuickBuyProduct?: (
     product: MaterialItem,
     quantity: number,
     shop: Shop,
-    variant?: ProductVariant
+    variant?: ProductVariant,
+    sellingUnit?: import('../utils/unitSystem').ProductSellingUnitOption
   ) => void;
   onNavigate?: (screen: AppScreen) => void;
 }
@@ -3196,17 +3200,17 @@ export const NearbyShopsView: React.FC<NearbyShopsViewProps> = ({
             )?.quantity ?? 1
           }
           onClose={() => setInspectedNearbyProduct(null)}
-          onAddToCart={(prod, qty, targetShop, selectedVar) => {
+          onAddToCart={(prod, qty, targetShop, selectedVar, sellingUnit) => {
             if (onAddProductToCart) {
-              onAddProductToCart(prod, qty, targetShop, selectedVar);
+              onAddProductToCart(prod, qty, targetShop, selectedVar, sellingUnit);
             } else {
               onSelectShop(targetShop);
             }
             setInspectedNearbyProduct(null);
           }}
-          onBuyNow={(prod, qty, targetShop, selectedVar) => {
+          onBuyNow={(prod, qty, targetShop, selectedVar, sellingUnit) => {
             if (onQuickBuyProduct) {
-              onQuickBuyProduct(prod, qty, targetShop, selectedVar);
+              onQuickBuyProduct(prod, qty, targetShop, selectedVar, sellingUnit);
             } else {
               onSelectShop(targetShop);
             }
@@ -3234,7 +3238,8 @@ interface ShopDetailsViewProps {
   onSetCartQty: (
     material: MaterialItem,
     quantity: number,
-    variant?: ProductVariant
+    variant?: ProductVariant,
+    sellingUnit?: import('../utils/unitSystem').ProductSellingUnitOption
   ) => void;
   onProceedToOrder: () => void;
   onGoAddMaterial?: () => void;
@@ -4686,12 +4691,12 @@ export const ShopDetailsView: React.FC<ShopDetailsViewProps> = ({
           isDirectoryOutside15Km={isDirectoryOutside15Km}
           initialQty={cart.find((c) => c.materialId === liveSelectedPost.id)?.quantity ?? 1}
           onClose={() => setSelectedPost(null)}
-          onAddToCart={(prod, qty, _shop, selectedVar) => {
-            onSetCartQty(prod, qty, selectedVar);
+          onAddToCart={(prod, qty, _shop, selectedVar, sellingUnit) => {
+            onSetCartQty(prod, qty, selectedVar, sellingUnit);
             setSelectedPost(null);
           }}
-          onBuyNow={(prod, qty, _shop, selectedVar) => {
-            onSetCartQty(prod, qty, selectedVar);
+          onBuyNow={(prod, qty, _shop, selectedVar, sellingUnit) => {
+            onSetCartQty(prod, qty, selectedVar, sellingUnit);
             setSelectedPost(null);
             onProceedToOrder();
           }}

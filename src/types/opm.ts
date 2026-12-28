@@ -127,6 +127,7 @@ export interface MaterialItem {
   photoUrls?: string[];
   catalogPhotos?: CatalogPhotoItem[];
   variants?: ProductVariant[];
+  unitConfig?: import('../utils/unitSystem').ProductUnitConfig;
 }
 
 export interface Shop {
@@ -207,6 +208,11 @@ export interface CartItem {
   gstInclusive?: boolean;
   hsnCode?: string;
   quantity: number;
+  sellingUnitId?: string;
+  sellingUnitLabel?: string;
+  conversionFactor?: number;
+  stockUnit?: string;
+  stockQtyToDeduct?: number;
 }
 
 export interface ProjectItem {
@@ -277,6 +283,10 @@ export interface Order {
     finalAmount?: number;
     gstInclusive?: boolean;
     hsnCode?: string;
+    unitCode?: string;
+    conversionFactor?: number;
+    stockUnit?: string;
+    baseStockQty?: number;
   }[];
   subtotal: number;
   gstAmount: number;
@@ -540,6 +550,7 @@ export interface DistributorProduct {
   aiPhotoshootUsed?: boolean;
   photoshootStatus?: 'none' | 'studio-enhanced' | 'ai-generated';
   listed: boolean;
+  unitConfig?: import('../utils/unitSystem').ProductUnitConfig;
 }
 
 export type WholesaleOrderStatus =
@@ -568,6 +579,9 @@ export interface WholesaleOrderItem {
   lineSgst?: number;
   lineIgst?: number;
   lineTotal: number;
+  conversionFactor?: number;
+  stockUnit?: string;
+  baseStockQty?: number;
 }
 
 export interface WholesaleOrderTimelineStep {
