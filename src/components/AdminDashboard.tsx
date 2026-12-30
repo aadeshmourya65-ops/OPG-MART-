@@ -35,7 +35,12 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import type { PlatformResetSummary } from '../services/adminFirestoreService';
+import type {
+  FinancialResetOptions,
+  FinancialResetPreview,
+  FinancialResetSummary,
+  PlatformResetSummary,
+} from '../services/adminFirestoreService';
 import type { FcmTokenSyncResult } from '../lib/fcm';
 import {
   AdminAuditLog,
@@ -54,6 +59,7 @@ import {
   WholesaleOrder,
 } from '../types/opm';
 import { AdminFcmDiagnosticsPanel } from './AdminFcmDiagnosticsPanel';
+import { AdminShadowfaxManager } from './AdminShadowfaxManager';
 import { AdminUnitManager } from './AdminUnitManager';
 import { ApiHealthMonitor } from './ApiHealthMonitor';
 import { LiveBarcodeScanner } from './LiveBarcodeScanner';
@@ -108,7 +114,8 @@ export type AdminTabId =
   | 'finance'
   | 'alerts'
   | 'units'
-  | 'api-health';
+  | 'api-health'
+  | 'shadowfax';
 
 export interface AdminDashboardProps {
   isAuthorizedAdmin: boolean;
@@ -197,6 +204,8 @@ export interface AdminDashboardProps {
     subscriptions: RetailerSubscription[]
   ) => Promise<{ verifiedByServer: boolean; generatedAt: string }>;
   onResetPlatformData?: () => Promise<PlatformResetSummary>;
+  onPreviewFinancialReset?: () => Promise<FinancialResetPreview>;
+  onResetFinancialStats?: (options?: FinancialResetOptions) => Promise<FinancialResetSummary>;
   onInspectOrder: (orderId: string) => void;
 }
 
@@ -234,6 +243,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onResolveComplaint,
   onVerifyFinanceOnServer,
   onResetPlatformData,
+  onPreviewFinancialReset,
+  onResetFinancialStats,
   onInspectOrder,
 }) => {
   const { t, language, isHi } = useLanguage();
@@ -244,6 +255,63 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [resetConfirmText, setResetConfirmText] = useState('');
   const [resetInProgress, setResetInProgress] = useState(false);
   const [resetResult, setResetResult] = useState<PlatformResetSummary | null>(null);
+  const [showFinanceResetModal, setShowFinanceResetModal] = useState(false);
+  const [financeResetConfirmText, setFinanceResetConfirmText] = useState('');
+  const [financeResetInProgress, setFinanceResetInProgress] = useState(false);
+  const [financeResetResult, setFinanceResetResult] = useState<FinancialResetSummary | null>(null);
+  const [financePreview, setFinancePreview] = useState<FinancialResetPreview | null>(null);
+  const [financePreviewLoading, setFinancePreviewLoading] = useState(false);
+  const [financeModalError, setFinanceModalError] = useState<string | null>(null);
+  const [financeBackupDownloaded, setFinanceBackupDownloaded] = useState(false);
+  const [selectedOrderDocIds, setSelectedOrderDocIds] = useState<Set<string>>(() => new Set());
+  const [deleteWholesaleChecked, setDeleteWholesaleChecked] = useState(false);
+  const [deleteWalletChecked, setDeleteWalletChecked] = useState(false);
+  const [deleteSubsChecked, setDeleteSubsChecked] = useState(false);
+
+  const openFinanceResetModal = async () => {
+    setFinanceResetConfirmText('');
+    setFinanceModalError(null);
+    setFinanceBackupDownloaded(false);
+    setDeleteWholesaleChecked(false);
+    setDeleteWalletChecked(false);
+    setDeleteSubsChecked(false);
+    setShowFinanceResetModal(true);
+    if (onPreviewFinancialReset) {
+      setFinancePreviewLoading(true);
+      setFinancePreview(null);
+      try {
+        const preview = await onPreviewFinancialReset();
+        setFinancePreview(preview);
+        setSelectedOrderDocIds(new Set(preview.orders.map((o) => o.docId)));
+        setDeleteWholesaleChecked(preview.wholesaleOrdersCount > 0);
+        setDeleteWalletChecked(preview.walletTransactionsCount > 0);
+        setDeleteSubsChecked(preview.retailerSubscriptionsCount > 0);
+      } catch (err) {
+        setFinanceModalError(
+          err instanceof Error
+            ? err.message
+            : isHi
+              ? 'लाइव वित्तीय रिकॉर्ड लोड करने में विफल।'
+              : 'Failed to load live financial records.'
+        );
+      } finally {
+        setFinancePreviewLoading(false);
+      }
+    }
+  };
+
+  const handleDownloadFinanceBackup = () => {
+    if (!financePreview) return;
+    const json = JSON.stringify(financePreview, null, 2);
+    const blob = new Blob([json], { type: 'application/json;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `opm-mart-financial-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    link.click();
+    URL.revokeObjectURL(url);
+    setFinanceBackupDownloaded(true);
+  };
 
   // Retailers filters & inspect modal
   const [shopSearch, setShopSearch] = useState('');
@@ -1054,6 +1122,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               label: isHi ? 'API स्वास्थ्य' : 'API Health',
               icon: Activity,
             },
+            {
+              id: 'shadowfax',
+              label: isHi ? 'शैडोफैक्स डिलीवरी' : 'Shadowfax',
+              icon: Truck,
+            },
           ] as const
         ).map((tb) => {
           const Icon = tb.icon;
@@ -1220,22 +1293,37 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
             <div className="bg-white rounded-2xl border border-[#CFE2FF] p-4 shadow-xs">
               <div className="flex items-center justify-between text-[11px] text-slate-500 font-bold">
-                <span>{isHi ? 'कुल बिक्री' : 'Total Sales (GMV)'}</span>
+                <span>{isHi ? 'कुल बिक्री (GMV)' : 'Total Sales (GMV)'}</span>
                 <IndianRupee className="w-4 h-4 text-emerald-600" />
               </div>
               <div className="font-display font-extrabold text-2xl text-emerald-700 mt-1 tabular-nums">
                 ₹{finance.grossMerchandiseValue.toLocaleString('en-IN')}
               </div>
               <div className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
-                {t('admin.gstCollected', {
-                  amount: finance.totalGstCollected.toLocaleString('en-IN'),
-                })}
+                {isHi
+                  ? `पूर्ण बिक्री: ₹${finance.completedSalesAmount.toLocaleString('en-IN')}`
+                  : `Completed Sales: ₹${finance.completedSalesAmount.toLocaleString('en-IN')}`}
               </div>
             </div>
 
             <div className="bg-white rounded-2xl border border-[#CFE2FF] p-4 shadow-xs">
               <div className="flex items-center justify-between text-[11px] text-slate-500 font-bold">
-                <span>{isHi ? 'ऑनलाइन कमीशन (1%)' : 'Online Comm. (1%)'}</span>
+                <span>{isHi ? 'जीएसटी संग्रह' : 'GST Collected'}</span>
+                <FileCheck2 className="w-4 h-4 text-[#1565C0]" />
+              </div>
+              <div className="font-display font-extrabold text-2xl text-slate-900 mt-1 tabular-nums">
+                ₹{finance.totalGstCollected.toLocaleString('en-IN')}
+              </div>
+              <div className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                {isHi
+                  ? `लंबित भुगतान: ₹${finance.pendingPaymentsAmount.toLocaleString('en-IN')}`
+                  : `Pending Payments: ₹${finance.pendingPaymentsAmount.toLocaleString('en-IN')}`}
+              </div>
+            </div>
+
+            <div className="bg-white rounded-2xl border border-[#CFE2FF] p-4 shadow-xs">
+              <div className="flex items-center justify-between text-[11px] text-slate-500 font-bold">
+                <span>{isHi ? 'कुल कमीशन' : 'Total Commission'}</span>
                 <CheckCircle2 className="w-4 h-4 text-[#1565C0]" />
               </div>
               <div className="font-display font-extrabold text-2xl text-[#1565C0] mt-1 tabular-nums">
@@ -1265,7 +1353,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
             <div className="bg-gradient-to-br from-[#0D47A1] via-[#1565C0] to-[#1E88E5] text-white rounded-2xl p-4 shadow-sm">
               <div className="flex items-center justify-between text-[11px] text-blue-100 font-bold">
-                <span>{t('admin.kpiEarnings')}</span>
+                <span>{isHi ? 'कुल राजस्व' : 'Total Revenue'}</span>
                 <Activity className="w-4 h-4 text-blue-100" />
               </div>
               <div className="font-display font-extrabold text-2xl mt-1 tabular-nums">
@@ -2526,6 +2614,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <Download className="w-3.5 h-3.5" />
                   <span>{t('admin.exportCsvBtn')}</span>
                 </button>
+                {onResetFinancialStats && (
+                  <button
+                    type="button"
+                    disabled={financeResetInProgress}
+                    onClick={() => void openFinanceResetModal()}
+                    className="px-3 py-2 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>{isHi ? 'वित्तीय आँकड़े रीसेट करें' : 'Inspect & Reset Financial Stats'}</span>
+                  </button>
+                )}
               </div>
             </div>
 
@@ -2537,10 +2636,53 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
             )}
 
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            {financeResetResult && (
+              <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3.5 py-2.5 text-xs text-emerald-900 space-y-0.5">
+                <div className="font-bold">
+                  {isHi
+                    ? `वित्तीय आँकड़े ₹0 पर रीसेट किए गए (${financeResetResult.totalDeleted} लेन-देन रिकॉर्ड हटाए गए)`
+                    : `Financial statistics reset to ₹0 (${financeResetResult.totalDeleted} transaction records deleted)`}
+                </div>
+                <div className="text-[11px] text-emerald-800 tabular-nums">
+                  {isHi
+                    ? `ऑर्डर: ${financeResetResult.orders} · थोक ऑर्डर: ${financeResetResult.wholesaleOrders} · वॉलेट लेन-देन: ${financeResetResult.walletTransactions} · सदस्यता: ${financeResetResult.retailerSubscriptions} · सभी खाते और उत्पाद सुरक्षित हैं।`
+                    : `Orders: ${financeResetResult.orders} · B2B Orders: ${financeResetResult.wholesaleOrders} · Wallet Tx: ${financeResetResult.walletTransactions} · Subscriptions: ${financeResetResult.retailerSubscriptions} · All accounts & products preserved.`}
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 lg:grid-cols-3 gap-3">
+              <div className="rounded-2xl bg-emerald-50 border border-emerald-200 p-3.5">
+                <div className="text-[11px] font-bold text-emerald-800">
+                  {isHi ? 'कुल बिक्री (GMV)' : 'Total Sales (GMV)'}
+                </div>
+                <div className="font-display font-extrabold text-xl text-emerald-900 mt-1 tabular-nums">
+                  ₹{finance.grossMerchandiseValue.toLocaleString('en-IN')}
+                </div>
+                <div className="text-[11px] text-emerald-700 tabular-nums">
+                  {isHi
+                    ? `${finance.totalOrdersCount - finance.cancelledOrRejectedCount} सक्रिय ऑर्डर`
+                    : `${finance.totalOrdersCount - finance.cancelledOrRejectedCount} active orders`}
+                </div>
+              </div>
+
+              <div className="rounded-2xl bg-slate-50 border border-slate-200 p-3.5">
+                <div className="text-[11px] font-bold text-slate-600">
+                  {isHi ? 'जीएसटी संग्रह' : 'GST Collected'}
+                </div>
+                <div className="font-display font-extrabold text-xl text-slate-900 mt-1 tabular-nums">
+                  ₹{finance.totalGstCollected.toLocaleString('en-IN')}
+                </div>
+                <div className="text-[11px] text-slate-500 tabular-nums">
+                  {isHi
+                    ? `डिलीवरी शुल्क: ₹${finance.totalDeliveryCharges.toLocaleString('en-IN')}`
+                    : `Delivery charges: ₹${finance.totalDeliveryCharges.toLocaleString('en-IN')}`}
+                </div>
+              </div>
+
               <div className="rounded-2xl bg-[#F7FAFF] border border-[#CFE2FF] p-3.5">
                 <div className="text-[11px] font-bold text-slate-500">
-                  {isHi ? 'कुल प्लेटफ़ॉर्म राजस्व' : 'Total Platform Revenue'}
+                  {isHi ? 'कुल राजस्व' : 'Total Revenue'}
                 </div>
                 <div className="font-display font-extrabold text-xl text-[#1565C0] mt-1 tabular-nums">
                   ₹{finance.totalPlatformEarnings.toLocaleString('en-IN')}
@@ -2549,43 +2691,67 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   {isHi ? 'कमीशन + सदस्यता' : 'Commission + Subscriptions'}
                 </div>
               </div>
+
               <div className="rounded-2xl bg-blue-50 border border-blue-200 p-3.5">
                 <div className="text-[11px] font-bold text-blue-700">
-                  {isHi ? '1% ऑनलाइन कमीशन' : '1% Online Commission'}
+                  {isHi ? 'कुल कमीशन' : 'Total Commission'}
                 </div>
                 <div className="font-display font-extrabold text-xl text-blue-900 mt-1 tabular-nums">
                   ₹{finance.onlineCommissionEarned.toLocaleString('en-IN')}
                 </div>
                 <div className="text-[11px] text-blue-700 tabular-nums">
                   {isHi
-                    ? `₹${finance.onlinePaidGrossAmount.toLocaleString('en-IN')} ऑनलाइन भुगतान पर`
-                    : `On ₹${finance.onlinePaidGrossAmount.toLocaleString('en-IN')} paid online`}
+                    ? `1% ऑनलाइन (₹${finance.onlinePaidGrossAmount.toLocaleString('en-IN')}) · नकद: 0%`
+                    : `1% online (₹${finance.onlinePaidGrossAmount.toLocaleString('en-IN')}) · COD: 0%`}
                 </div>
               </div>
+
               <div className="rounded-2xl bg-amber-50 border border-amber-200 p-3.5">
                 <div className="text-[11px] font-bold text-amber-800">
-                  {isHi ? 'नकद ऑर्डर (0% कमीशन)' : 'COD Orders (0% Comm)'}
+                  {isHi ? 'लंबित भुगतान' : 'Pending Payments'}
                 </div>
                 <div className="font-display font-extrabold text-xl text-amber-900 mt-1 tabular-nums">
-                  ₹0
+                  ₹{finance.pendingPaymentsAmount.toLocaleString('en-IN')}
                 </div>
                 <div className="text-[11px] text-amber-800 tabular-nums">
-                  {finance.codOrdersCount} {isHi ? 'ऑर्डर' : 'orders'} · ₹
-                  {finance.codGrossAmount.toLocaleString('en-IN')} {isHi ? 'बिक्री' : 'GMV'}
+                  {isHi
+                    ? `${finance.pendingPaymentsCount} ऑर्डर भुगतान बाकी`
+                    : `${finance.pendingPaymentsCount} orders awaiting payment`}
                 </div>
               </div>
-              <div className="rounded-2xl bg-emerald-50 border border-emerald-200 p-3.5">
-                <div className="text-[11px] font-bold text-emerald-800">
-                  {isHi ? 'सदस्यता' : 'Subscriptions'} ({billingMonth})
+
+              <div className="rounded-2xl bg-indigo-50 border border-indigo-200 p-3.5">
+                <div className="text-[11px] font-bold text-indigo-800">
+                  {isHi ? 'पूर्ण बिक्री' : 'Completed Sales'}
                 </div>
-                <div className="font-display font-extrabold text-xl text-emerald-900 mt-1 tabular-nums">
-                  ₹{finance.subscriptionRevenueCollected.toLocaleString('en-IN')}
+                <div className="font-display font-extrabold text-xl text-indigo-900 mt-1 tabular-nums">
+                  ₹{finance.completedSalesAmount.toLocaleString('en-IN')}
                 </div>
-                <div className="text-[11px] text-emerald-700 tabular-nums">
+                <div className="text-[11px] text-indigo-700 tabular-nums">
                   {isHi
-                    ? `${finance.activeSubscriptionsCount} / ${shops.length} दुकानों ने भुगतान किया`
-                    : `${finance.activeSubscriptionsCount} / ${shops.length} shops paid`}
+                    ? `${finance.completedOrdersCount} डिलीवर किए गए ऑर्डर`
+                    : `${finance.completedOrdersCount} delivered orders`}
                 </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div className="rounded-xl bg-amber-50/60 border border-amber-200/80 px-3.5 py-2.5 flex items-center justify-between gap-2">
+                <span className="font-bold text-amber-900">
+                  {isHi ? 'नकद ऑर्डर (0% कमीशन)' : 'COD Orders (0% Comm)'}
+                </span>
+                <span className="text-amber-800 font-semibold tabular-nums">
+                  {finance.codOrdersCount} {isHi ? 'ऑर्डर' : 'orders'} · ₹
+                  {finance.codGrossAmount.toLocaleString('en-IN')} {isHi ? 'बिक्री' : 'GMV'}
+                </span>
+              </div>
+              <div className="rounded-xl bg-emerald-50/60 border border-emerald-200/80 px-3.5 py-2.5 flex items-center justify-between gap-2">
+                <span className="font-bold text-emerald-900">
+                  {isHi ? 'सदस्यता' : 'Subscriptions'} ({billingMonth})
+                </span>
+                <span className="text-emerald-800 font-semibold tabular-nums">
+                  ₹{finance.subscriptionRevenueCollected.toLocaleString('en-IN')} ({finance.activeSubscriptionsCount} / {shops.length})
+                </span>
               </div>
             </div>
           </div>
@@ -2790,6 +2956,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           fcmDiagnostics={fcmDiagnostics}
         />
       )}
+
+      {/* TAB: SHADOWFAX HYPERLOCAL DELIVERY INTEGRATION */}
+      {tab === 'shadowfax' && <AdminShadowfaxManager isHi={isHi} />}
 
       {/* TAB 7: NOTIFICATIONS, FCM PUSH DIAGNOSTICS, COMPLAINTS DESK & SECURITY AUDIT TRAIL */}
       {tab === 'alerts' && (
@@ -3810,6 +3979,365 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
         </div>
       )}
+
+      {/* MODAL: FINANCIAL STATISTICS INSPECT, BACKUP & SELECTIVE RESET */}
+      {showFinanceResetModal && onResetFinancialStats && (() => {
+        const selectedOrderCount = selectedOrderDocIds.size;
+        const selectedOrderImpact = (financePreview?.orders || []).reduce(
+          (acc, o) => {
+            if (selectedOrderDocIds.has(o.docId) && o.includedInGmv) {
+              acc.gmv += o.totalAmount;
+              acc.gst += o.gstAmount;
+            }
+            return acc;
+          },
+          { gmv: 0, gst: 0 }
+        );
+        const totalSelectedCollections =
+          selectedOrderCount +
+          (deleteWholesaleChecked ? financePreview?.wholesaleOrdersCount || 0 : 0) +
+          (deleteWalletChecked ? financePreview?.walletTransactionsCount || 0 : 0) +
+          (deleteSubsChecked ? financePreview?.retailerSubscriptionsCount || 0 : 0);
+        const requiresBackup = Boolean(financePreview && totalSelectedCollections > 0);
+        const confirmMatched =
+          financeResetConfirmText.trim().toUpperCase() === 'RESET' ||
+          financeResetConfirmText.trim() === 'रीसेट';
+        const canExecuteDelete =
+          !financeResetInProgress &&
+          !financePreviewLoading &&
+          confirmMatched &&
+          (!requiresBackup || financeBackupDownloaded) &&
+          (!financePreview || totalSelectedCollections > 0);
+
+        return (
+          <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+            <div className="bg-white rounded-3xl max-w-2xl w-full max-h-[92vh] overflow-y-auto p-5 space-y-4 shadow-2xl border border-[#CFE2FF]">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-10 h-10 rounded-2xl bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
+                    <RotateCcw className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="font-display font-bold text-base text-slate-900">
+                      {isHi ? 'वित्तीय रिकॉर्ड देखें, बैकअप लें व रीसेट करें' : 'Inspect, Backup & Reset Financial Records'}
+                    </h3>
+                    <p className="text-[11px] text-slate-500">
+                      {isHi
+                        ? 'डिलीट करने से पहले लाइव डेटाबेस रिकॉर्ड की समीक्षा और JSON बैकअप'
+                        : 'Review exact live Firestore records & download a JSON backup before deleting'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={financeResetInProgress}
+                  onClick={() => setShowFinanceResetModal(false)}
+                  className="w-8 h-8 rounded-full bg-slate-100 flex items-center justify-center cursor-pointer disabled:opacity-50"
+                  aria-label={t('common.close')}
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {financeModalError && (
+                <div className="rounded-xl bg-rose-50 border border-rose-200 px-3 py-2 text-xs font-semibold text-rose-800 flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+                  <span>{financeModalError}</span>
+                </div>
+              )}
+
+              {financePreviewLoading ? (
+                <div className="py-8 flex flex-col items-center justify-center gap-2 text-xs text-slate-600">
+                  <Loader2 className="w-5 h-5 animate-spin text-[#1565C0]" />
+                  <span>
+                    {isHi
+                      ? 'लाइव Firestore से ऑर्डर व वित्तीय रिकॉर्ड लोड हो रहे हैं...'
+                      : 'Loading live Firestore orders & financial records...'}
+                  </span>
+                </div>
+              ) : financePreview ? (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                    <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-2.5">
+                      <div className="text-[10px] font-bold text-emerald-700">Live GMV (`orders`)</div>
+                      <div className="font-display font-extrabold text-sm text-emerald-900 tabular-nums">
+                        ₹{financePreview.gmvTotal.toLocaleString('en-IN')}
+                      </div>
+                    </div>
+                    <div className="rounded-xl bg-slate-50 border border-slate-200 p-2.5">
+                      <div className="text-[10px] font-bold text-slate-600">Live GST (`orders`)</div>
+                      <div className="font-display font-extrabold text-sm text-slate-900 tabular-nums">
+                        ₹{financePreview.gstTotal.toLocaleString('en-IN')}
+                      </div>
+                    </div>
+                    <div className="rounded-xl bg-blue-50 border border-blue-200 p-2.5">
+                      <div className="text-[10px] font-bold text-blue-700">Orders</div>
+                      <div className="font-display font-extrabold text-sm text-blue-900 tabular-nums">
+                        {financePreview.ordersCount} ({financePreview.activeOrdersCount} active)
+                      </div>
+                    </div>
+                    <div className="rounded-xl bg-amber-50 border border-amber-200 p-2.5">
+                      <div className="text-[10px] font-bold text-amber-800">Selected to Remove</div>
+                      <div className="font-display font-extrabold text-sm text-amber-900 tabular-nums">
+                        ₹{Math.round(selectedOrderImpact.gmv).toLocaleString('en-IN')} GMV
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Step 1: Mandatory Backup Download */}
+                  <div className="rounded-2xl bg-[#F7FAFF] border border-[#CFE2FF] p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="text-xs text-slate-700">
+                      <div className="font-bold text-[#172B4D]">
+                        {isHi ? 'चरण 1: पूरा बैकअप डाउनलोड करें' : 'Step 1: Download Full JSON Backup'}
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        {financeBackupDownloaded
+                          ? isHi
+                            ? 'बैकअप डाउनलोड हो चुका है। अब आप चयनित रिकॉर्ड हटा सकते हैं।'
+                            : 'Backup downloaded. You can now review and confirm deletion.'
+                          : isHi
+                            ? 'हटाने से पहले सभी वित्तीय रिकॉर्ड की JSON फ़ाइल सुरक्षित करें।'
+                            : 'Save a complete JSON snapshot before any record can be deleted.'}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleDownloadFinanceBackup}
+                      className={`px-3 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0 ${
+                        financeBackupDownloaded
+                          ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                          : 'bg-[#1565C0] hover:bg-[#0D47A1] text-white'
+                      }`}
+                    >
+                      {financeBackupDownloaded ? (
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                      ) : (
+                        <Download className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {financeBackupDownloaded
+                          ? isHi
+                            ? 'बैकअप सहेजा गया'
+                            : 'Backup Saved'
+                          : isHi
+                            ? 'बैकअप डाउनलोड (.json)'
+                            : 'Download Backup (.json)'}
+                      </span>
+                    </button>
+                  </div>
+
+                  {/* Step 2: Select collections & specific orders */}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-slate-800">
+                        {isHi
+                          ? `ऑर्डर दस्तावेज़ (${selectedOrderCount} / ${financePreview.ordersCount} चयनित)`
+                          : `Orders Documents (${selectedOrderCount} / ${financePreview.ordersCount} selected)`}
+                      </span>
+                      {financePreview.orders.length > 0 && (
+                        <div className="flex items-center gap-2 text-[11px] font-bold">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSelectedOrderDocIds(new Set(financePreview.orders.map((o) => o.docId)))
+                            }
+                            className="text-[#1565C0] hover:underline cursor-pointer"
+                          >
+                            {isHi ? 'सभी चुनें' : 'Select all'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedOrderDocIds(new Set())}
+                            className="text-slate-500 hover:underline cursor-pointer"
+                          >
+                            {isHi ? 'सभी हटाएँ' : 'Clear all'}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    {financePreview.orders.length === 0 ? (
+                      <div className="rounded-xl bg-slate-50 border border-slate-200 px-3 py-3 text-xs text-slate-500 text-center">
+                        {isHi ? 'कोई ऑर्डर दस्तावेज़ नहीं मिला (GMV ₹0)।' : 'No order documents found (GMV is ₹0).'}
+                      </div>
+                    ) : (
+                      <div className="max-h-48 overflow-y-auto rounded-xl border border-slate-200 divide-y divide-slate-100">
+                        {financePreview.orders.map((o) => {
+                          const checked = selectedOrderDocIds.has(o.docId);
+                          return (
+                            <label
+                              key={o.docId}
+                              className={`flex items-center justify-between gap-2 px-3 py-2 text-[11px] cursor-pointer hover:bg-slate-50 ${
+                                checked ? 'bg-rose-50/40' : ''
+                              }`}
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() => {
+                                    setSelectedOrderDocIds((prev) => {
+                                      const next = new Set(prev);
+                                      if (next.has(o.docId)) next.delete(o.docId);
+                                      else next.add(o.docId);
+                                      return next;
+                                    });
+                                  }}
+                                  className="rounded border-slate-300"
+                                />
+                                <div className="min-w-0">
+                                  <div className="font-bold text-slate-900 truncate">
+                                    {o.id} · {o.shopName || 'Shop'}
+                                  </div>
+                                  <div className="text-[10px] text-slate-500 truncate">
+                                    {o.customerName || 'Customer'} · {o.status} · {o.paymentMethod.toUpperCase()} ({o.paymentStatus})
+                                    {o.createdAtIso ? ` · ${new Date(o.createdAtIso).toLocaleDateString('en-IN')}` : ''}
+                                  </div>
+                                </div>
+                              </div>
+                              <div className="text-right shrink-0 tabular-nums">
+                                <div className="font-bold text-slate-900">
+                                  ₹{o.totalAmount.toLocaleString('en-IN')}
+                                </div>
+                                <div className="text-[10px] text-slate-500">
+                                  GST ₹{o.gstAmount.toLocaleString('en-IN')}
+                                </div>
+                              </div>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1 text-[11px]">
+                      <label className="flex items-center gap-2 rounded-xl border border-slate-200 px-2.5 py-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={deleteWholesaleChecked}
+                          disabled={financePreview.wholesaleOrdersCount === 0}
+                          onChange={(e) => setDeleteWholesaleChecked(e.target.checked)}
+                        />
+                        <span className="font-semibold text-slate-700">
+                          B2B Orders ({financePreview.wholesaleOrdersCount})
+                        </span>
+                      </label>
+                      <label className="flex items-center gap-2 rounded-xl border border-slate-200 px-2.5 py-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={deleteWalletChecked}
+                          disabled={financePreview.walletTransactionsCount === 0}
+                          onChange={(e) => setDeleteWalletChecked(e.target.checked)}
+                        />
+                        <span className="font-semibold text-slate-700">
+                          Wallet Tx ({financePreview.walletTransactionsCount})
+                        </span>
+                      </label>
+                      <label className="flex items-center gap-2 rounded-xl border border-slate-200 px-2.5 py-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={deleteSubsChecked}
+                          disabled={financePreview.retailerSubscriptionsCount === 0}
+                          onChange={(e) => setDeleteSubsChecked(e.target.checked)}
+                        />
+                        <span className="font-semibold text-slate-700">
+                          Subscriptions ({financePreview.retailerSubscriptionsCount})
+                        </span>
+                      </label>
+                    </div>
+                  </div>
+                </div>
+              ) : null}
+
+              <div className="rounded-2xl bg-emerald-50 border border-emerald-200 p-3 text-[11px] text-emerald-900 font-semibold">
+                {isHi
+                  ? 'पूरी तरह सुरक्षित (नहीं हटाया जाएगा): सभी उपयोगकर्ता, ग्राहक, दुकानदार, वितरक, दुकानें, उत्पाद, इकाइयाँ, और प्रशासक खाता।'
+                  : 'Preserved untouched: All users, customers, retailers, distributors, shops, products/materials, selling units, and Admin account.'}
+              </div>
+
+              <label className="block text-xs space-y-1">
+                <span className="font-bold text-slate-700">
+                  {isHi ? (
+                    <>
+                      पुष्टि के लिए नीचे <span className="font-mono-num text-rose-700">रीसेट</span> लिखें:
+                    </>
+                  ) : (
+                    <>
+                      Type <span className="font-mono-num text-rose-700">RESET</span> to confirm deletion of{' '}
+                      <strong>{totalSelectedCollections}</strong> selected records:
+                    </>
+                  )}
+                </span>
+                <input
+                  type="text"
+                  value={financeResetConfirmText}
+                  disabled={financeResetInProgress}
+                  onChange={(e) => setFinanceResetConfirmText(e.target.value)}
+                  placeholder={isHi ? 'रीसेट लिखें' : 'Type RESET'}
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-xs font-bold outline-none focus:border-rose-600"
+                />
+              </label>
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={financeResetInProgress}
+                  onClick={() => setShowFinanceResetModal(false)}
+                  className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold cursor-pointer disabled:opacity-50"
+                >
+                  {t('common.cancel')}
+                </button>
+                <button
+                  type="button"
+                  disabled={!canExecuteDelete}
+                  onClick={async () => {
+                    setFinanceResetInProgress(true);
+                    setFinanceModalError(null);
+                    setActionError(null);
+                    try {
+                      const opts: FinancialResetOptions = financePreview
+                        ? {
+                            deleteOrders: selectedOrderCount > 0,
+                            selectedOrderIds: Array.from(selectedOrderDocIds),
+                            deleteWholesaleOrders: deleteWholesaleChecked,
+                            deleteWalletTransactions: deleteWalletChecked,
+                            deleteRetailerSubscriptions: deleteSubsChecked,
+                          }
+                        : {};
+                      const summary = await onResetFinancialStats(opts);
+                      setFinanceResetResult(summary);
+                      setShowFinanceResetModal(false);
+                      setFinanceResetConfirmText('');
+                    } catch (err) {
+                      const msg =
+                        err instanceof Error
+                          ? err.message
+                          : isHi
+                            ? 'वित्तीय आँकड़े रीसेट करने में विफल।'
+                            : 'Failed to reset financial statistics.';
+                      setFinanceModalError(msg);
+                      setActionError(msg);
+                    } finally {
+                      setFinanceResetInProgress(false);
+                    }
+                  }}
+                  className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  {financeResetInProgress && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>
+                    {financeResetInProgress
+                      ? isHi
+                        ? 'रीसेट हो रहा है...'
+                        : 'Deleting...'
+                      : isHi
+                        ? 'चयनित रिकॉर्ड हटाएँ'
+                        : 'Delete Selected Records'}
+                  </span>
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
       {showAdminBarcodeModal && (
         <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
           <div className="bg-white rounded-3xl max-w-xl w-full max-h-[92vh] overflow-y-auto p-5 space-y-4 shadow-2xl border border-[#CFE2FF]">

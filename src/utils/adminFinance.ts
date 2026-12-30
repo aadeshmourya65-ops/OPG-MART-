@@ -19,6 +19,10 @@ export interface OrderCommissionBreakdown {
 export interface FinancialSummaryReport {
   totalOrdersCount: number;
   completedOrdersCount: number;
+  completedSalesAmount: number;
+  pendingOrdersCount: number;
+  pendingPaymentsCount: number;
+  pendingPaymentsAmount: number;
   cancelledOrRejectedCount: number;
   grossMerchandiseValue: number;
   totalGstCollected: number;
@@ -90,6 +94,10 @@ export function computeFinancialSummaryReport(
   subscriptions: Array<Pick<RetailerSubscription, 'status' | 'planAmount'>> = []
 ): FinancialSummaryReport {
   let completedOrdersCount = 0;
+  let completedSalesAmount = 0;
+  let pendingOrdersCount = 0;
+  let pendingPaymentsCount = 0;
+  let pendingPaymentsAmount = 0;
   let cancelledOrRejectedCount = 0;
   let grossMerchandiseValue = 0;
   let totalGstCollected = 0;
@@ -116,6 +124,13 @@ export function computeFinancialSummaryReport(
       totalDeliveryCharges += delivery;
       if (isCompletedOrder(order.status)) {
         completedOrdersCount += 1;
+        completedSalesAmount += total;
+      } else {
+        pendingOrdersCount += 1;
+      }
+      if (order.paymentStatus === 'pending' || order.paymentStatus === 'cod_due') {
+        pendingPaymentsCount += 1;
+        pendingPaymentsAmount += total;
       }
     }
 
@@ -158,6 +173,10 @@ export function computeFinancialSummaryReport(
   return {
     totalOrdersCount: orders.length,
     completedOrdersCount,
+    completedSalesAmount: Math.round(completedSalesAmount * 100) / 100,
+    pendingOrdersCount,
+    pendingPaymentsCount,
+    pendingPaymentsAmount: Math.round(pendingPaymentsAmount * 100) / 100,
     cancelledOrRejectedCount,
     grossMerchandiseValue: Math.round(grossMerchandiseValue * 100) / 100,
     totalGstCollected: Math.round(totalGstCollected * 100) / 100,

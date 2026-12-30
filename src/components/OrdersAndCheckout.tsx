@@ -26,7 +26,15 @@ import {
 import { computeOrderPricing } from '../utils/geoAndPricing';
 import { computeLineItemTotals } from '../utils/gstCalculator';
 import { getCartLineKey } from '../utils/productVariants';
-import { CartItem, Order, ProjectItem, Shop, UserRole } from '../types/opm';
+import {
+  CartItem,
+  Order,
+  OrderShadowfaxMeta,
+  ProjectItem,
+  ShadowfaxBookingRecord,
+  Shop,
+  UserRole,
+} from '../types/opm';
 import { translateOrderStatus, translateTimelineStepLabel, useLanguage } from '../i18n';
 import { formatFirestorePermissionError } from '../lib/firebase';
 import { generateUniqueOrderId } from '../services/firestoreService';
@@ -40,6 +48,7 @@ import {
 } from '../utils/formDraftStorage';
 import { ShopFrontArtwork } from './Illustrations';
 import { CachedImage } from './CachedImage';
+import { ShadowfaxDeliveryPanel } from './ShadowfaxDeliveryPanel';
 const LiveDeliveryMap = lazy(() =>
   import('./MapsView').then((m) => ({ default: m.LiveDeliveryMap }))
 );
@@ -617,10 +626,17 @@ interface TrackOrderViewProps {
   orders: Order[];
   activeOrderId: string;
   role: UserRole;
+  shops?: Shop[];
   geoapifyConfigured?: boolean;
   onSelectOrder: (orderId: string) => void;
   onAdvanceOrderStatus: (order: Order) => Promise<void>;
   onBroadcastLiveGps: (orderId: string, lat: number, lng: number, active: boolean) => Promise<void>;
+  onPersistOrderShadowfax?: (
+    order: Order,
+    deliveryProvider: 'self' | 'shadowfax',
+    shadowfax?: OrderShadowfaxMeta,
+    booking?: ShadowfaxBookingRecord
+  ) => Promise<void>;
   onViewBill?: (order: Order) => void;
   onDownloadBill?: (order: Order) => void;
 }
@@ -629,10 +645,12 @@ export const TrackOrderView: React.FC<TrackOrderViewProps> = ({
   orders,
   activeOrderId,
   role,
+  shops,
   geoapifyConfigured = true,
   onSelectOrder,
   onAdvanceOrderStatus,
   onBroadcastLiveGps,
+  onPersistOrderShadowfax,
   onViewBill,
   onDownloadBill,
 }) => {
@@ -898,6 +916,16 @@ export const TrackOrderView: React.FC<TrackOrderViewProps> = ({
 
           {gpsErr && (
             <p className="text-xs font-semibold text-rose-700 bg-rose-50 px-3 py-2 rounded-xl">{gpsErr}</p>
+          )}
+
+          {onPersistOrderShadowfax && (
+            <ShadowfaxDeliveryPanel
+              order={order}
+              shop={shops?.find((s) => s.id === order.shopId) ?? null}
+              role={role}
+              isHi={language === 'hi'}
+              onPersistOrderShadowfax={onPersistOrderShadowfax}
+            />
           )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">

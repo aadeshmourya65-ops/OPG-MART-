@@ -312,6 +312,104 @@ export interface Order {
   liveDeliveryLng?: number;
   liveTrackingActive: boolean;
   timeline: OrderTimelineStep[];
+  deliveryProvider?: 'self' | 'shadowfax';
+  shadowfax?: OrderShadowfaxMeta;
+}
+
+export type ShadowfaxEnvironment = 'disabled' | 'staging' | 'production';
+
+export type ShadowfaxBookingStatus =
+  | 'quote_checked'
+  | 'requested'
+  | 'rider_assigned'
+  | 'picked_up'
+  | 'out_for_delivery'
+  | 'delivered'
+  | 'cancelled'
+  | 'failed'
+  | 'ndr';
+
+export interface OrderShadowfaxMeta {
+  environment: 'staging' | 'production';
+  awbNumber: string;
+  bookingStatus: ShadowfaxBookingStatus;
+  rawStatus?: string;
+  quotedCharge?: number;
+  currency?: 'INR';
+  otpEnabled?: boolean;
+  riderName?: string;
+  riderPhone?: string;
+  trackingUrl?: string;
+  pickupAddress?: string;
+  dropAddress?: string;
+  failureReason?: string;
+  lastSyncedAt?: string;
+}
+
+export interface ShadowfaxBookingRecord {
+  id: string;
+  orderId: string;
+  shopId: string;
+  shopName: string;
+  retailerUid: string;
+  customerUid: string;
+  environment: 'staging' | 'production';
+  awbNumber: string;
+  bookingStatus: ShadowfaxBookingStatus;
+  rawStatus?: string;
+  quotedCharge: number;
+  finalCharge?: number;
+  otpEnabled: boolean;
+  pickupAddress: string;
+  pickupPincode?: string;
+  dropAddress: string;
+  dropPincode?: string;
+  riderName?: string;
+  riderPhone?: string;
+  trackingUrl?: string;
+  lastWebhookAt?: string;
+  failureReason?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ShadowfaxWebhookLogEntry {
+  id: string;
+  receivedAt: string;
+  awbNumber: string;
+  orderId: string;
+  rawStatus: string;
+  normalizedStatus: ShadowfaxBookingStatus;
+  verified: boolean;
+  persistedToFirestore: boolean;
+  note?: string;
+}
+
+export interface ShadowfaxStatusOverview {
+  activeEnvironment: ShadowfaxEnvironment;
+  defaultEnvironment: ShadowfaxEnvironment;
+  bareillyPilotApproved: boolean;
+  stagingHost: string;
+  productionHost: string;
+  stagingTokenConfigured: boolean;
+  productionTokenConfigured: boolean;
+  webhookSecretConfigured: boolean;
+  webhookUrl: string;
+  otpEnabled: boolean;
+  configuredPaths: {
+    serviceability: boolean;
+    quote: boolean;
+    createOrder: boolean;
+    trackOrder: boolean;
+    cancelOrder: boolean;
+  };
+  adminDbPersistent: boolean;
+  lastConnectionCheckAt: string | null;
+  lastConnectionOk: boolean | null;
+  lastConnectionMessage: string | null;
+  lastWebhookAt: string | null;
+  recentWebhooks: ShadowfaxWebhookLogEntry[];
+  bookingsCount: number;
 }
 
 export interface AppNotification {

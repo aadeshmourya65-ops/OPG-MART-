@@ -358,7 +358,7 @@ service cloud.firestore {
           'paymentMethod', 'paymentStatus', 'paymentSessionId', 'status',
           'deliveryPartnerName', 'deliveryPartnerPhone', 'vehicleNumber',
           'liveDeliveryLat', 'liveDeliveryLng', 'liveLocationUpdatedAt',
-          'liveTrackingActive', 'timeline', 'createdAt', 'updatedAt'
+          'liveTrackingActive', 'timeline', 'deliveryProvider', 'shadowfax', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && isValidId(data.customerUid)
@@ -405,6 +405,8 @@ service cloud.firestore {
         && (!('liveLocationUpdatedAt' in data) || data.liveLocationUpdatedAt is timestamp)
         && data.liveTrackingActive is bool
         && data.timeline is list && data.timeline.size() == 5 && data.timeline[0] is map
+        && (!('deliveryProvider' in data) || data.deliveryProvider in ['self', 'shadowfax'])
+        && (!('shadowfax' in data) || (data.shadowfax is map && data.shadowfax.size() <= 16))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -1131,7 +1133,8 @@ service cloud.firestore {
                 && incoming().diff(existing()).affectedKeys().hasOnly([
                   'status', 'timeline', 'deliveryPartnerName', 'deliveryPartnerPhone',
                   'vehicleNumber', 'liveDeliveryLat', 'liveDeliveryLng',
-                  'liveLocationUpdatedAt', 'liveTrackingActive', 'updatedAt'
+                  'liveLocationUpdatedAt', 'liveTrackingActive',
+                  'deliveryProvider', 'shadowfax', 'updatedAt'
                 ])
               )
               ||
@@ -1721,6 +1724,49 @@ service cloud.firestore {
           && existing().createdByUid == request.auth.uid
         )
       );
+    }
+
+    // Shadowfax Delivery Bookings (Owner/Customer read, Retailer/Admin write; no public exposure)
+    match /shadowfaxBookings/{bookingId} {
+      allow get: if isValidId(bookingId) && isSignedIn() && (
+        existing().retailerUid == request.auth.uid
+        || existing().customerUid == request.auth.uid
+        || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.retailerUid == request.auth.uid
+        || resource.data.customerUid == request.auth.uid
+        || isBootstrappedAdmin()
+      );
+      allow create: if isValidId(bookingId) && isAuthenticatedUser()
+        && incoming().keys().hasOnly([
+          'id', 'orderId', 'shopId', 'shopName', 'retailerUid', 'customerUid',
+          'environment', 'awbNumber', 'bookingStatus', 'rawStatus', 'quotedCharge',
+          'finalCharge', 'otpEnabled', 'pickupAddress', 'pickupPincode',
+          'dropAddress', 'dropPincode', 'riderName', 'riderPhone', 'liveLat',
+          'liveLng', 'trackingUrl', 'lastWebhookAt', 'failureReason', 'createdAt', 'updatedAt'
+        ])
+        && incoming().orderId is string && incoming().orderId.size() <= 100
+        && incoming().awbNumber is string && incoming().awbNumber.size() <= 120
+        && (isAdmin() || incoming().retailerUid == request.auth.uid);
+      allow update: if isValidId(bookingId) && isAuthenticatedUser()
+        && incoming().keys().hasOnly([
+          'id', 'orderId', 'shopId', 'shopName', 'retailerUid', 'customerUid',
+          'environment', 'awbNumber', 'bookingStatus', 'rawStatus', 'quotedCharge',
+          'finalCharge', 'otpEnabled', 'pickupAddress', 'pickupPincode',
+          'dropAddress', 'dropPincode', 'riderName', 'riderPhone', 'liveLat',
+          'liveLng', 'trackingUrl', 'lastWebhookAt', 'failureReason', 'createdAt', 'updatedAt'
+        ])
+        && incoming().orderId == existing().orderId
+        && incoming().retailerUid == existing().retailerUid
+        && incoming().customerUid == existing().customerUid
+        && (isAdmin() || existing().retailerUid == request.auth.uid);
+      allow delete: if isValidId(bookingId) && isAdmin();
+    }
+
+    // Integration Configuration (Admin only — stores non-secret runtime toggles only)
+    match /integrationConfig/{configId} {
+      allow read, write: if isValidId(configId) && isAdmin();
     }
   }
 }

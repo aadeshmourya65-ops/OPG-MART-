@@ -61,9 +61,11 @@ import {
   BarcodeLinkRecord,
   MaterialItem,
   Order,
+  OrderShadowfaxMeta,
   OrderStatus,
   OrderTimelineStep,
   ProjectItem,
+  ShadowfaxBookingRecord,
   Shop,
   UserDirectoryRecord,
   UserRole,
@@ -4815,6 +4817,16 @@ export function subscribeToUserOrders(
       liveDeliveryLng: data.liveDeliveryLng !== undefined ? Number(data.liveDeliveryLng) : undefined,
       liveTrackingActive: Boolean(data.liveTrackingActive),
       timeline: (data.timeline as OrderTimelineStep[]) || [],
+      deliveryProvider:
+        data.deliveryProvider === 'shadowfax'
+          ? 'shadowfax'
+          : data.deliveryProvider === 'self'
+            ? 'self'
+            : undefined,
+      shadowfax:
+        typeof data.shadowfax === 'object' && data.shadowfax !== null
+          ? (data.shadowfax as OrderShadowfaxMeta)
+          : undefined,
     };
   };
 
@@ -5668,3 +5680,80 @@ export function subscribeToMyAccountStatus(
     () => undefined
   );
 }
+
+function stripShadowfaxUndefinedFields<T extends Record<string, unknown>>(obj: T): Partial<T> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== undefined) out[k] = v;
+  }
+  return out as Partial<T>;
+}
+
+const SHADOWFAX_BOOKING_ALLOWED_KEYS = new Set<string>([
+  'id',
+  'orderId',
+  'shopId',
+  'shopName',
+  'retailerUid',
+  'customerUid',
+  'environment',
+  'awbNumber',
+  'bookingStatus',
+  'rawStatus',
+  'quotedCharge',
+  'finalCharge',
+  'otpEnabled',
+  'pickupAddress',
+  'pickupPincode',
+  'dropAddress',
+  'dropPincode',
+  'riderName',
+  'riderPhone',
+  'liveLat',
+  'liveLng',
+  'trackingUrl',
+  'lastWebhookAt',
+  'failureReason',
+  'createdAt',
+  'updatedAt',
+]);
+
+export async function saveOrderShadowfaxState(
+  order: Order,
+  deliveryProvider: 'self' | 'shadowfax',
+  shadowfax?: OrderShadowfaxMeta,
+  booking?: ShadowfaxBookingRecord
+): Promise<void> {
+  const orderId = cleanId(order.id);
+  const orderPath = `orders/${orderId}`;
+  try {
+    const patch: Record<string, unknown> = {
+      deliveryProvider,
+      updatedAt: serverTimestamp(),
+    };
+    if (shadowfax) {
+      patch.shadowfax = stripShadowfaxUndefinedFields({ ...shadowfax });
+    }
+    await updateDoc(doc(db, 'orders', orderId), patch);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, orderPath);
+  }
+
+  if (booking && booking.id) {
+    const bookingId = cleanId(booking.id);
+    const bookingPath = `shadowfaxBookings/${bookingId}`;
+    try {
+      const sanitized: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(booking)) {
+        if (v !== undefined && SHADOWFAX_BOOKING_ALLOWED_KEYS.has(k)) {
+          sanitized[k] = v;
+        }
+      }
+      sanitized.id = bookingId;
+      await setDoc(doc(db, 'shadowfaxBookings', bookingId), sanitized, { merge: true });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, bookingPath);
+    }
+  }
+}
+

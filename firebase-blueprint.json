@@ -797,6 +797,14 @@
         "timeline": {
           "type": "array"
         },
+        "deliveryProvider": {
+          "type": "string",
+          "enum": ["self", "shadowfax"],
+          "maxLength": 16
+        },
+        "shadowfax": {
+          "type": "object"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -1292,6 +1300,53 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "code", "name", "shortCode", "nameHi", "dimension", "categories", "source", "disabled", "createdAt", "updatedAt"]
+    },
+    "ShadowfaxBooking": {
+      "title": "ShadowfaxBooking",
+      "description": "Shadowfax hyperlocal delivery booking ledger record linked to an OPM MART order.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "orderId": { "type": "string", "maxLength": 100 },
+        "shopId": { "type": "string", "maxLength": 128 },
+        "shopName": { "type": "string", "maxLength": 120 },
+        "retailerUid": { "type": "string", "maxLength": 128 },
+        "customerUid": { "type": "string", "maxLength": 128 },
+        "environment": { "type": "string", "enum": ["staging", "production"] },
+        "awbNumber": { "type": "string", "maxLength": 120 },
+        "bookingStatus": {
+          "type": "string",
+          "enum": ["quote_checked", "requested", "rider_assigned", "picked_up", "out_for_delivery", "delivered", "cancelled", "failed", "ndr"]
+        },
+        "rawStatus": { "type": "string", "maxLength": 120 },
+        "quotedCharge": { "type": "number" },
+        "finalCharge": { "type": "number" },
+        "otpEnabled": { "type": "boolean" },
+        "pickupAddress": { "type": "string", "maxLength": 300 },
+        "pickupPincode": { "type": "string", "maxLength": 12 },
+        "dropAddress": { "type": "string", "maxLength": 300 },
+        "dropPincode": { "type": "string", "maxLength": 12 },
+        "riderName": { "type": "string", "maxLength": 100 },
+        "riderPhone": { "type": "string", "maxLength": 24 },
+        "liveLat": { "type": "number" },
+        "liveLng": { "type": "number" },
+        "trackingUrl": { "type": "string", "maxLength": 500 },
+        "lastWebhookAt": { "type": "string", "format": "date-time" },
+        "failureReason": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "orderId", "retailerUid", "customerUid", "awbNumber", "bookingStatus"]
+    },
+    "IntegrationConfig": {
+      "title": "IntegrationConfig",
+      "description": "Admin-managed non-secret runtime toggles for third-party integrations.",
+      "type": "object",
+      "properties": {
+        "activeEnvironment": { "type": "string", "enum": ["disabled", "staging", "production"] },
+        "bareillyPilotApproved": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      }
     }
   },
   "firestore": {
@@ -1362,6 +1417,14 @@
     "/sellingUnits/{unitId}": {
       "schema": { "$ref": "#/entities/SellingUnit" },
       "description": "Category-wise master selling unit overrides managed by Admin and custom units saved by retailers."
+    },
+    "/shadowfaxBookings/{bookingId}": {
+      "schema": { "$ref": "#/entities/ShadowfaxBooking" },
+      "description": "Shadowfax hyperlocal delivery booking records scoped to order retailer, customer, and admin."
+    },
+    "/integrationConfig/{configId}": {
+      "schema": { "$ref": "#/entities/IntegrationConfig" },
+      "description": "Admin-only non-secret runtime integration toggles (never stores API secrets)."
     }
   }
 }

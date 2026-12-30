@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   calculateOrderCommission,
   computeFinancialSummaryReport,
@@ -106,8 +107,13 @@ const summary = computeFinancialSummaryReport(
 
 assert.equal(summary.totalOrdersCount, 4);
 assert.equal(summary.completedOrdersCount, 2);
+assert.equal(summary.completedSalesAmount, 25000);
+assert.equal(summary.pendingOrdersCount, 0);
+assert.equal(summary.pendingPaymentsCount, 1);
+assert.equal(summary.pendingPaymentsAmount, 15000);
 assert.equal(summary.cancelledOrRejectedCount, 2);
 assert.equal(summary.grossMerchandiseValue, 25000);
+assert.equal(summary.totalGstCollected, 3813);
 assert.equal(summary.onlinePaidOrdersCount, 1);
 assert.equal(summary.onlineCommissionEarned, 100);
 assert.equal(summary.codCommissionEarned, 0);
@@ -116,6 +122,69 @@ assert.equal(summary.dueSubscriptionsCount, 1);
 assert.equal(summary.subscriptionRevenueCollected, 398);
 assert.equal(summary.totalPlatformEarnings, 498);
 assert.match(getCurrentBillingMonth(), /^\d{4}-\d{2}$/);
+
+// 2b. Fresh launch zero-state: all 6 dashboard financial metrics must equal 0
+const zeroSummary = computeFinancialSummaryReport([], []);
+assert.equal(zeroSummary.grossMerchandiseValue, 0);
+assert.equal(zeroSummary.totalGstCollected, 0);
+assert.equal(zeroSummary.totalPlatformEarnings, 0);
+assert.equal(zeroSummary.onlineCommissionEarned, 0);
+assert.equal(zeroSummary.pendingPaymentsAmount, 0);
+assert.equal(zeroSummary.pendingPaymentsCount, 0);
+assert.equal(zeroSummary.completedSalesAmount, 0);
+assert.equal(zeroSummary.completedOrdersCount, 0);
+
+// 2c. Future genuine transactions immediately update all 6 metrics accurately
+const postLaunch = computeFinancialSummaryReport(
+  [
+    {
+      id: 'OPG2001',
+      paymentMethod: 'stripe',
+      paymentStatus: 'paid',
+      status: 'Delivered',
+      totalAmount: 5000,
+      gstAmount: 762.71,
+      deliveryCharge: 50,
+    },
+    {
+      id: 'OPG2002',
+      paymentMethod: 'cod',
+      paymentStatus: 'cod_due',
+      status: 'Order Placed',
+      totalAmount: 2000,
+      gstAmount: 305.08,
+      deliveryCharge: 40,
+    },
+  ],
+  [{ status: 'active', planAmount: RETAILER_SUBSCRIPTION_FEE_INR }]
+);
+assert.equal(postLaunch.grossMerchandiseValue, 7000);
+assert.equal(postLaunch.totalGstCollected, 1067.79);
+assert.equal(postLaunch.onlineCommissionEarned, 50);
+assert.equal(postLaunch.subscriptionRevenueCollected, 199);
+assert.equal(postLaunch.totalPlatformEarnings, 249);
+assert.equal(postLaunch.pendingPaymentsCount, 1);
+assert.equal(postLaunch.pendingPaymentsAmount, 2000);
+assert.equal(postLaunch.pendingOrdersCount, 1);
+assert.equal(postLaunch.completedOrdersCount, 1);
+assert.equal(postLaunch.completedSalesAmount, 5000);
+
+// 2d. Static safety check: resetFinancialStatistics only clears the 4 transactional collections
+const adminServiceSrc = readFileSync('src/services/adminFirestoreService.ts', 'utf8');
+const finMatch = adminServiceSrc.match(/const FINANCIAL_RESET_COLLECTIONS = \[([\s\S]*?)\] as const;/);
+assert.ok(finMatch, 'FINANCIAL_RESET_COLLECTIONS must exist');
+const cols = finMatch[1]
+  .split(',')
+  .map((s) => s.replace(/['"\s]/g, ''))
+  .filter(Boolean);
+assert.deepEqual(cols, [
+  'orders',
+  'wholesaleOrders',
+  'walletTransactions',
+  'retailerSubscriptions',
+]);
+assert.ok(adminServiceSrc.includes('!user.emailVerified'), 'resetFinancialStatistics must enforce emailVerified');
+assert.ok(adminServiceSrc.includes("action: 'financial_stats_reset'"), 'resetFinancialStatistics must write immutable audit log');
 
 // 3. Account moderation status enforcement in B2B District + Category matching
 const baseShop: Shop = {

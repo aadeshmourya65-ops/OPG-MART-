@@ -88,6 +88,7 @@ import {
   markShopInStock,
   recordWalletTransaction,
   registerRetailerShopAndProfile,
+  saveOrderShadowfaxState,
   saveProjectToFirestore,
   saveShop,
   saveUserProfile,
@@ -132,6 +133,8 @@ import {
   adminUpdateUserAccountStatus,
   adminUpsertRetailerSubscription,
   createSupportComplaint,
+  fetchFinancialResetPreview,
+  resetFinancialStatistics,
   subscribeToAdminAuditLogs,
   subscribeToAllDistributorProductsAdmin,
   subscribeToAllMaterialsAdmin,
@@ -7064,10 +7067,21 @@ export default function App() {
               orders={visibleOrders}
               activeOrderId={activeOrderId}
               role={role}
+              shops={shops}
               geoapifyConfigured={geoapifyConfigured}
               onSelectOrder={setActiveOrderId}
               onAdvanceOrderStatus={handleAdvanceOrderStatus}
               onBroadcastLiveGps={handleBroadcastLiveGps}
+              onPersistOrderShadowfax={async (order, deliveryProvider, shadowfax, booking) => {
+                await saveOrderShadowfaxState(order, deliveryProvider, shadowfax, booking);
+                setOrders((prev) =>
+                  prev.map((o) =>
+                    o.id === order.id
+                      ? { ...o, deliveryProvider, shadowfax: shadowfax ?? o.shadowfax }
+                      : o
+                  )
+                );
+              }}
               onViewBill={(order) => setBillOrderId(order.id)}
               onDownloadBill={handleDownloadBillForOrder}
             />
@@ -7692,6 +7706,44 @@ export default function App() {
                   verifiedByServer: false,
                   generatedAt,
                 };
+              }}
+              onPreviewFinancialReset={async () => {
+                const currentUser = auth.currentUser;
+                return fetchFinancialResetPreview(
+                  currentUser?.uid || authUser?.uid || '',
+                  currentUser?.email || authUser?.email || undefined
+                );
+              }}
+              onResetFinancialStats={async (options) => {
+                const currentUser = auth.currentUser;
+                const summary = await resetFinancialStatistics(
+                  currentUser?.uid || authUser?.uid || '',
+                  currentUser?.email || authUser?.email || undefined,
+                  options
+                );
+                if (!options || options.deleteOrders) {
+                  if (options?.selectedOrderIds) {
+                    const removedSet = new Set(options.selectedOrderIds);
+                    setOrders((prev) => prev.filter((o) => !removedSet.has(o.id)));
+                  } else {
+                    setOrders([]);
+                  }
+                }
+                if (!options || options.deleteWholesaleOrders) {
+                  setWholesaleOrders([]);
+                }
+                if (!options || options.deleteRetailerSubscriptions) {
+                  setAdminSubscriptions([]);
+                }
+                if (!options || options.deleteWalletTransactions) {
+                  setTransactions([]);
+                }
+                showToast(
+                  isHi
+                    ? `वित्तीय रिकॉर्ड रीसेट! ${summary.totalDeleted} चयनित लेन-देन हटाए गए (सभी खाते व उत्पाद सुरक्षित)।`
+                    : `Financial reset complete! ${summary.totalDeleted} selected transactions removed (all accounts & products preserved).`
+                );
+                return summary;
               }}
               onInspectOrder={(id) => {
                 setActiveOrderId(id);

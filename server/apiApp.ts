@@ -23,6 +23,7 @@ import {
   parseStructuredIndianAddress,
 } from '../src/utils/indianAddress.ts';
 import { computeFinancialSummaryReport } from '../src/utils/adminFinance.ts';
+import { registerShadowfaxRoutes } from './shadowfaxRoutes.ts';
 import {
   buildCategoryVisionInstructions,
   sanitizeAiExtractedProduct,
@@ -6506,6 +6507,13 @@ export function createApiApp(): express.Express {
       });
     }
   }));
+
+  registerShadowfaxRoutes(app, {
+    requireFirebaseAuth,
+    requireAdminAuth,
+    getAdminDb: () => getFirebaseAdminFirestore(),
+    adminEmail: ADMIN_EMAIL,
+  });
 
   // Universal JSON 404 catch-all for all unmatched /api/* routes (all HTTP methods, dev & prod)
   app.use('/api', (req, res) => {

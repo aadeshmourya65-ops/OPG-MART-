@@ -2,14 +2,19 @@ import {
   collection,
   collectionGroup,
   doc,
+  type DocumentData,
+  documentId,
   DocumentReference,
   getDoc,
   getDocFromServer,
   getDocs,
   limit,
+  orderBy,
   query,
+  type QuerySnapshot,
   serverTimestamp,
   setDoc,
+  startAfter,
   updateDoc,
   Unsubscribe,
   writeBatch,
@@ -1311,4 +1316,293 @@ export async function resetPlatformDemoData(
 
   return summary;
 }
+
+export interface FinancialResetSummary {
+  orders: number;
+  wholesaleOrders: number;
+  walletTransactions: number;
+  retailerSubscriptions: number;
+  totalDeleted: number;
+}
+
+export interface FinancialOrderPreviewRow {
+  docId: string;
+  id: string;
+  shopName: string;
+  customerName: string;
+  status: string;
+  paymentMethod: string;
+  paymentStatus: string;
+  totalAmount: number;
+  gstAmount: number;
+  createdAtIso: string;
+  includedInGmv: boolean;
+}
+
+export interface FinancialResetPreview {
+  generatedAt: string;
+  firebaseProjectId: string;
+  ordersCount: number;
+  activeOrdersCount: number;
+  gmvTotal: number;
+  gstTotal: number;
+  wholesaleOrdersCount: number;
+  walletTransactionsCount: number;
+  retailerSubscriptionsCount: number;
+  orders: FinancialOrderPreviewRow[];
+  backupData: {
+    orders: Array<Record<string, unknown>>;
+    wholesaleOrders: Array<Record<string, unknown>>;
+    walletTransactions: Array<Record<string, unknown>>;
+    retailerSubscriptions: Array<Record<string, unknown>>;
+  };
+}
+
+export interface FinancialResetOptions {
+  deleteOrders?: boolean;
+  selectedOrderIds?: string[];
+  deleteWholesaleOrders?: boolean;
+  deleteWalletTransactions?: boolean;
+  deleteRetailerSubscriptions?: boolean;
+}
+
+const FINANCIAL_RESET_COLLECTIONS = [
+  'orders',
+  'wholesaleOrders',
+  'walletTransactions',
+  'retailerSubscriptions',
+] as const;
+
+function verifyAdminForFinancialReset(currentAdminUid: string, adminEmail?: string): void {
+  const user = auth.currentUser;
+  const emailLower = (user?.email || '').toLowerCase();
+  const expectedEmail = (adminEmail || PROTECTED_ADMIN_EMAIL).toLowerCase();
+  if (
+    !user ||
+    !user.emailVerified ||
+    emailLower !== PROTECTED_ADMIN_EMAIL ||
+    emailLower !== expectedEmail
+  ) {
+    throw new Error(
+      `Only verified Admin (${PROTECTED_ADMIN_EMAIL}) can inspect or reset financial records.`
+    );
+  }
+  if (currentAdminUid && user.uid !== currentAdminUid) {
+    throw new Error('Authenticated Admin UID mismatch. Please refresh your session and retry.');
+  }
+}
+
+function serializeForBackup(value: unknown): unknown {
+  if (value === null || value === undefined) return value;
+  if (
+    isFirestoreTimestampLike(value) &&
+    typeof (value as { toDate?: () => Date }).toDate === 'function'
+  ) {
+    try {
+      return (value as { toDate: () => Date }).toDate().toISOString();
+    } catch {
+      return String(value);
+    }
+  }
+  if (Array.isArray(value)) return value.map(serializeForBackup);
+  if (typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k] = serializeForBackup(v);
+    }
+    return out;
+  }
+  return value;
+}
+
+async function fetchAllCollectionDocsForBackup(
+  collectionName: string,
+  pageSize = 350
+): Promise<Array<{ id: string; raw: Record<string, unknown> }>> {
+  const results: Array<{ id: string; raw: Record<string, unknown> }> = [];
+  let cursorId = '';
+  while (true) {
+    const baseQuery = cursorId
+      ? query(
+          collection(db, collectionName),
+          orderBy(documentId()),
+          startAfter(cursorId),
+          limit(pageSize)
+        )
+      : query(collection(db, collectionName), orderBy(documentId()), limit(pageSize));
+    const snap: QuerySnapshot<DocumentData> = await getDocs(baseQuery);
+    if (snap.empty) break;
+    for (const d of snap.docs) {
+      results.push({ id: d.id, raw: d.data() as Record<string, unknown> });
+    }
+    cursorId = String(snap.docs[snap.docs.length - 1].id);
+    if (snap.docs.length < pageSize) break;
+  }
+  return results;
+}
+
+/**
+ * Read-only preview of every live Firestore document contributing to financial
+ * statistics, including a full JSON-serializable backup payload. Never mutates DB.
+ */
+export async function fetchFinancialResetPreview(
+  currentAdminUid: string,
+  adminEmail?: string
+): Promise<FinancialResetPreview> {
+  verifyAdminForFinancialReset(currentAdminUid, adminEmail);
+
+  const [ordersDocs, wholesaleDocs, walletDocs, subDocs] = await Promise.all([
+    fetchAllCollectionDocsForBackup('orders'),
+    fetchAllCollectionDocsForBackup('wholesaleOrders'),
+    fetchAllCollectionDocsForBackup('walletTransactions'),
+    fetchAllCollectionDocsForBackup('retailerSubscriptions'),
+  ]);
+
+  let activeOrdersCount = 0;
+  let gmvTotal = 0;
+  let gstTotal = 0;
+
+  const orders: FinancialOrderPreviewRow[] = ordersDocs.map(({ id, raw }) => {
+    const status = String(raw.status || 'Pending Acceptance');
+    const includedInGmv = status !== 'Cancelled' && status !== 'Rejected';
+    const totalAmount = Math.max(0, Number(raw.totalAmount || 0));
+    const gstAmount = Math.max(0, Number(raw.gstAmount || 0));
+    if (includedInGmv) {
+      activeOrdersCount += 1;
+      gmvTotal += totalAmount;
+      gstTotal += gstAmount;
+    }
+    const createdTs = raw.createdAt;
+    const createdAtIso =
+      isFirestoreTimestampLike(createdTs) &&
+      typeof (createdTs as { toDate?: () => Date }).toDate === 'function'
+        ? (createdTs as { toDate: () => Date }).toDate().toISOString()
+        : '';
+    return {
+      docId: id,
+      id: String(raw.id || id),
+      shopName: String(raw.shopName || ''),
+      customerName: String(raw.customerName || ''),
+      status,
+      paymentMethod: String(raw.paymentMethod || 'cod'),
+      paymentStatus: String(raw.paymentStatus || ''),
+      totalAmount,
+      gstAmount,
+      createdAtIso,
+      includedInGmv,
+    };
+  });
+
+  orders.sort((a, b) => (b.createdAtIso || '').localeCompare(a.createdAtIso || ''));
+
+  return {
+    generatedAt: new Date().toISOString(),
+    firebaseProjectId: 'opg-marts',
+    ordersCount: ordersDocs.length,
+    activeOrdersCount,
+    gmvTotal: Math.round(gmvTotal * 100) / 100,
+    gstTotal: Math.round(gstTotal * 100) / 100,
+    wholesaleOrdersCount: wholesaleDocs.length,
+    walletTransactionsCount: walletDocs.length,
+    retailerSubscriptionsCount: subDocs.length,
+    orders,
+    backupData: {
+      orders: ordersDocs.map(({ id, raw }) => ({
+        __docId: id,
+        ...(serializeForBackup(raw) as Record<string, unknown>),
+      })),
+      wholesaleOrders: wholesaleDocs.map(({ id, raw }) => ({
+        __docId: id,
+        ...(serializeForBackup(raw) as Record<string, unknown>),
+      })),
+      walletTransactions: walletDocs.map(({ id, raw }) => ({
+        __docId: id,
+        ...(serializeForBackup(raw) as Record<string, unknown>),
+      })),
+      retailerSubscriptions: subDocs.map(({ id, raw }) => ({
+        __docId: id,
+        ...(serializeForBackup(raw) as Record<string, unknown>),
+      })),
+    },
+  };
+}
+
+async function deleteCollectionInBatches(collectionName: string, pageSize = 350): Promise<number> {
+  let totalDeleted = 0;
+  while (true) {
+    const snap = await getDocs(query(collection(db, collectionName), limit(pageSize)));
+    if (snap.empty) break;
+    const batch = writeBatch(db);
+    snap.docs.forEach((d) => batch.delete(d.ref));
+    await batch.commit();
+    totalDeleted += snap.docs.length;
+    if (snap.docs.length < pageSize) break;
+  }
+  return totalDeleted;
+}
+
+/**
+ * Safely resets financial and sales statistics by deleting only selected
+ * transactional records from (`orders`, `wholesaleOrders`, `walletTransactions`,
+ * `retailerSubscriptions`). Strictly preserves all users, shops, materials,
+ * distributors, distributor products, projects, notifications, complaints,
+ * sellingUnits, barcodeLinks, admins, and immutable adminAuditLogs.
+ */
+export async function resetFinancialStatistics(
+  currentAdminUid: string,
+  adminEmail?: string,
+  options?: FinancialResetOptions
+): Promise<FinancialResetSummary> {
+  verifyAdminForFinancialReset(currentAdminUid, adminEmail);
+
+  const summary: FinancialResetSummary = {
+    orders: 0,
+    wholesaleOrders: 0,
+    walletTransactions: 0,
+    retailerSubscriptions: 0,
+    totalDeleted: 0,
+  };
+
+  const deleteOrders = options?.deleteOrders ?? true;
+  const deleteWholesale = options?.deleteWholesaleOrders ?? true;
+  const deleteWallet = options?.deleteWalletTransactions ?? true;
+  const deleteSubs = options?.deleteRetailerSubscriptions ?? true;
+
+  if (deleteOrders) {
+    if (options?.selectedOrderIds) {
+      const refs = options.selectedOrderIds
+        .map((id) => String(id || '').trim())
+        .filter(Boolean)
+        .map((id) => doc(db, 'orders', id));
+      summary.orders = await deleteDocRefsInBatches(refs);
+    } else {
+      summary.orders = await deleteCollectionInBatches(FINANCIAL_RESET_COLLECTIONS[0], 350);
+    }
+  }
+  if (deleteWholesale) {
+    summary.wholesaleOrders = await deleteCollectionInBatches(FINANCIAL_RESET_COLLECTIONS[1], 350);
+  }
+  if (deleteWallet) {
+    summary.walletTransactions = await deleteCollectionInBatches(FINANCIAL_RESET_COLLECTIONS[2], 350);
+  }
+  if (deleteSubs) {
+    summary.retailerSubscriptions = await deleteCollectionInBatches(FINANCIAL_RESET_COLLECTIONS[3], 350);
+  }
+
+  summary.totalDeleted =
+    summary.orders +
+    summary.wholesaleOrders +
+    summary.walletTransactions +
+    summary.retailerSubscriptions;
+
+  await logAdminAction({
+    action: 'financial_stats_reset',
+    targetType: 'system',
+    targetId: 'financial_stats',
+    summary: `Reset financial records (${summary.totalDeleted} deleted: orders=${summary.orders}, wholesale=${summary.wholesaleOrders}, wallet=${summary.walletTransactions}, subs=${summary.retailerSubscriptions}; accounts and products preserved)`,
+  });
+
+  return summary;
+}
+
 
