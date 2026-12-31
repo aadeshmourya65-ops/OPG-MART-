@@ -358,7 +358,7 @@ service cloud.firestore {
           'paymentMethod', 'paymentStatus', 'paymentSessionId', 'status',
           'deliveryPartnerName', 'deliveryPartnerPhone', 'vehicleNumber',
           'liveDeliveryLat', 'liveDeliveryLng', 'liveLocationUpdatedAt',
-          'liveTrackingActive', 'timeline', 'deliveryProvider', 'shadowfax', 'createdAt', 'updatedAt'
+          'liveTrackingActive', 'timeline', 'deliveryProvider', 'shadowfax', 'selfDelivery', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && isValidId(data.customerUid)
@@ -407,6 +407,7 @@ service cloud.firestore {
         && data.timeline is list && data.timeline.size() == 5 && data.timeline[0] is map
         && (!('deliveryProvider' in data) || data.deliveryProvider in ['self', 'shadowfax'])
         && (!('shadowfax' in data) || (data.shadowfax is map && data.shadowfax.size() <= 16))
+        && (!('selfDelivery' in data) || (data.selfDelivery is map && data.selfDelivery.size() <= 8))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -1134,7 +1135,7 @@ service cloud.firestore {
                   'status', 'timeline', 'deliveryPartnerName', 'deliveryPartnerPhone',
                   'vehicleNumber', 'liveDeliveryLat', 'liveDeliveryLng',
                   'liveLocationUpdatedAt', 'liveTrackingActive',
-                  'deliveryProvider', 'shadowfax', 'updatedAt'
+                  'deliveryProvider', 'shadowfax', 'selfDelivery', 'updatedAt'
                 ])
               )
               ||

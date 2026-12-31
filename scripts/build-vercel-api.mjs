@@ -80,9 +80,11 @@ function invoke(urlPath, method = 'GET') {
   if (r.status !== 401) throw new Error('/api/routing/road-distances expected 401, got ' + r.status);
   const ah = await invoke('/api/admin/api-health');
   if (ah.status !== 401) throw new Error('/api/admin/api-health expected 401, got ' + ah.status);
+  const sf = await invoke('/api/shadowfax/public-status');
+  if (sf.status !== 401) throw new Error('/api/shadowfax/public-status expected 401, got ' + sf.status);
   const nf = await invoke('/api/does-not-exist');
   if (nf.status !== 404) throw new Error('/api/does-not-exist expected 404, got ' + nf.status);
-  console.log('[build-vercel-api] smoke test passed (health=200, rewrite=200, fcm=200, admin=401, routing=401, badApi=404)');
+  console.log('[build-vercel-api] smoke test passed (health=200, rewrite=200, fcm=200, admin=401, routing=401, shadowfax=401, badApi=404)');
   process.exit(0);
 })().catch((err) => { console.error(err); process.exit(1); });
 `;

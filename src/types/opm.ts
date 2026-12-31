@@ -314,6 +314,23 @@ export interface Order {
   timeline: OrderTimelineStep[];
   deliveryProvider?: 'self' | 'shadowfax';
   shadowfax?: OrderShadowfaxMeta;
+  selfDelivery?: OrderSelfDeliveryMeta;
+}
+
+export type SelfDeliveryStage =
+  | 'accepted'
+  | 'preparing'
+  | 'ready'
+  | 'out_for_delivery'
+  | 'delivered';
+
+export interface OrderSelfDeliveryMeta {
+  stage: SelfDeliveryStage;
+  assignedMode: 'shop_rider' | 'seller_managed';
+  driverName?: string;
+  driverPhone?: string;
+  vehicleNumber?: string;
+  updatedAt?: string;
 }
 
 export type ShadowfaxEnvironment = 'disabled' | 'staging' | 'production';
@@ -385,6 +402,14 @@ export interface ShadowfaxWebhookLogEntry {
   note?: string;
 }
 
+export interface ShadowfaxProductionReadiness {
+  ready: boolean;
+  prodBaseUrlValid: boolean;
+  credentialsSeparated: boolean;
+  requiredPathsReady: boolean;
+  blockers: string[];
+}
+
 export interface ShadowfaxStatusOverview {
   activeEnvironment: ShadowfaxEnvironment;
   defaultEnvironment: ShadowfaxEnvironment;
@@ -403,6 +428,7 @@ export interface ShadowfaxStatusOverview {
     trackOrder: boolean;
     cancelOrder: boolean;
   };
+  productionReadiness?: ShadowfaxProductionReadiness;
   adminDbPersistent: boolean;
   lastConnectionCheckAt: string | null;
   lastConnectionOk: boolean | null;

@@ -88,6 +88,7 @@ import {
   markShopInStock,
   recordWalletTransaction,
   registerRetailerShopAndProfile,
+  saveOrderSelfDeliveryState,
   saveOrderShadowfaxState,
   saveProjectToFirestore,
   saveShop,
@@ -7078,6 +7079,36 @@ export default function App() {
                   prev.map((o) =>
                     o.id === order.id
                       ? { ...o, deliveryProvider, shadowfax: shadowfax ?? o.shadowfax }
+                      : o
+                  )
+                );
+              }}
+              onPersistSelfDelivery={async (payload) => {
+                await saveOrderSelfDeliveryState(payload);
+                setOrders((prev) =>
+                  prev.map((o) =>
+                    o.id === payload.order.id
+                      ? {
+                          ...o,
+                          deliveryProvider: 'self',
+                          selfDelivery: payload.selfDelivery,
+                          ...(payload.deliveryPartnerName !== undefined
+                            ? { deliveryPartnerName: payload.deliveryPartnerName }
+                            : {}),
+                          ...(payload.deliveryPartnerPhone !== undefined
+                            ? { deliveryPartnerPhone: payload.deliveryPartnerPhone }
+                            : {}),
+                          ...(payload.vehicleNumber !== undefined
+                            ? { vehicleNumber: payload.vehicleNumber }
+                            : {}),
+                          ...(payload.nextStatus !== undefined ? { status: payload.nextStatus } : {}),
+                          ...(payload.nextTimeline !== undefined
+                            ? { timeline: payload.nextTimeline }
+                            : {}),
+                          ...(payload.liveTrackingActive !== undefined
+                            ? { liveTrackingActive: payload.liveTrackingActive }
+                            : {}),
+                        }
                       : o
                   )
                 );

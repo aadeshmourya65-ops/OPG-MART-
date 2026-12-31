@@ -19681,14 +19681,14 @@ var require_etag = __commonJS({
   "node_modules/etag/index.js"(exports2, module2) {
     "use strict";
     module2.exports = etag;
-    var crypto8 = require("crypto");
+    var crypto9 = require("crypto");
     var Stats = require("fs").Stats;
     var toString = Object.prototype.toString;
     function entitytag(entity) {
       if (entity.length === 0) {
         return '"0-2jmj7l5rSw0yVb/vlWAYkK/YBwk"';
       }
-      var hash2 = crypto8.createHash("sha1").update(entity, "utf8").digest("base64").substring(0, 27);
+      var hash2 = crypto9.createHash("sha1").update(entity, "utf8").digest("base64").substring(0, 27);
       var len = typeof entity === "string" ? Buffer.byteLength(entity, "utf8") : entity.length;
       return '"' + len.toString(16) + "-" + hash2 + '"';
     }
@@ -23447,17 +23447,17 @@ var require_dist3 = __commonJS({
 // node_modules/cookie-signature/index.js
 var require_cookie_signature = __commonJS({
   "node_modules/cookie-signature/index.js"(exports2) {
-    var crypto8 = require("crypto");
+    var crypto9 = require("crypto");
     exports2.sign = function(val, secret) {
       if ("string" != typeof val) throw new TypeError("Cookie value must be provided as a string.");
       if (null == secret) throw new TypeError("Secret key must be provided.");
-      return val + "." + crypto8.createHmac("sha256", secret).update(val).digest("base64").replace(/\=+$/, "");
+      return val + "." + crypto9.createHmac("sha256", secret).update(val).digest("base64").replace(/\=+$/, "");
     };
     exports2.unsign = function(input2, secret) {
       if ("string" != typeof input2) throw new TypeError("Signed cookie string must be provided.");
       if (null == secret) throw new TypeError("Secret key must be provided.");
       var tentativeValue = input2.slice(0, input2.lastIndexOf(".")), expectedInput = exports2.sign(tentativeValue, secret), expectedBuffer = Buffer.from(expectedInput), inputBuffer = Buffer.from(input2);
-      return expectedBuffer.length === inputBuffer.length && crypto8.timingSafeEqual(expectedBuffer, inputBuffer) ? tentativeValue : false;
+      return expectedBuffer.length === inputBuffer.length && crypto9.timingSafeEqual(expectedBuffer, inputBuffer) ? tentativeValue : false;
     };
   }
 });
@@ -36020,22 +36020,22 @@ var require_crypto2 = __commonJS({
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.NodeCrypto = void 0;
-    var crypto8 = require("crypto");
+    var crypto9 = require("crypto");
     var NodeCrypto = class {
       async sha256DigestBase64(str) {
-        return crypto8.createHash("sha256").update(str).digest("base64");
+        return crypto9.createHash("sha256").update(str).digest("base64");
       }
       randomBytesBase64(count) {
-        return crypto8.randomBytes(count).toString("base64");
+        return crypto9.randomBytes(count).toString("base64");
       }
       async verify(pubkey, data, signature) {
-        const verifier = crypto8.createVerify("RSA-SHA256");
+        const verifier = crypto9.createVerify("RSA-SHA256");
         verifier.update(data);
         verifier.end();
         return verifier.verify(pubkey, signature, "base64");
       }
       async sign(privateKey, data) {
-        const signer = crypto8.createSign("RSA-SHA256");
+        const signer = crypto9.createSign("RSA-SHA256");
         signer.update(data);
         signer.end();
         return signer.sign(privateKey, "base64");
@@ -36053,7 +36053,7 @@ var require_crypto2 = __commonJS({
        *   string in hexadecimal encoding.
        */
       async sha256DigestHex(str) {
-        return crypto8.createHash("sha256").update(str).digest("hex");
+        return crypto9.createHash("sha256").update(str).digest("hex");
       }
       /**
        * Computes the HMAC hash of a message using the provided crypto key and the
@@ -36065,7 +36065,7 @@ var require_crypto2 = __commonJS({
        */
       async signWithHmacSha256(key, msg) {
         const cryptoKey = typeof key === "string" ? key : toBuffer(key);
-        return toArrayBuffer(crypto8.createHmac("sha256", cryptoKey).update(msg).digest());
+        return toArrayBuffer(crypto9.createHmac("sha256", cryptoKey).update(msg).digest());
       }
     };
     exports2.NodeCrypto = NodeCrypto;
@@ -36978,10 +36978,10 @@ var require_oauth2client = __commonJS({
        * https://github.com/googleapis/google-auth-library-nodejs/blob/main/samples/oauth2-codeVerifier.js
        */
       async generateCodeVerifierAsync() {
-        const crypto8 = (0, crypto_1.createCrypto)();
-        const randomString2 = crypto8.randomBytesBase64(96);
+        const crypto9 = (0, crypto_1.createCrypto)();
+        const randomString2 = crypto9.randomBytesBase64(96);
         const codeVerifier = randomString2.replace(/\+/g, "~").replace(/=/g, "_").replace(/\//g, "-");
-        const unencodedCodeChallenge = await crypto8.sha256DigestBase64(codeVerifier);
+        const unencodedCodeChallenge = await crypto9.sha256DigestBase64(codeVerifier);
         const codeChallenge = unencodedCodeChallenge.split("=")[0].replace(/\+/g, "-").replace(/\//g, "_");
         return { codeVerifier, codeChallenge };
       }
@@ -37422,7 +37422,7 @@ var require_oauth2client = __commonJS({
        * @return Returns a promise resolving to LoginTicket on verification.
        */
       async verifySignedJwtWithCertsAsync(jwt2, certs, requiredAudience, issuers, maxExpiry) {
-        const crypto8 = (0, crypto_1.createCrypto)();
+        const crypto9 = (0, crypto_1.createCrypto)();
         if (!maxExpiry) {
           maxExpiry = _OAuth2Client.DEFAULT_MAX_TOKEN_LIFETIME_SECS_;
         }
@@ -37435,7 +37435,7 @@ var require_oauth2client = __commonJS({
         let envelope;
         let payload;
         try {
-          envelope = JSON.parse(crypto8.decodeBase64StringUtf8(segments[0]));
+          envelope = JSON.parse(crypto9.decodeBase64StringUtf8(segments[0]));
         } catch (err) {
           if (err instanceof Error) {
             err.message = `Can't parse token envelope: ${segments[0]}': ${err.message}`;
@@ -37446,7 +37446,7 @@ var require_oauth2client = __commonJS({
           throw new Error("Can't parse token envelope: " + segments[0]);
         }
         try {
-          payload = JSON.parse(crypto8.decodeBase64StringUtf8(segments[1]));
+          payload = JSON.parse(crypto9.decodeBase64StringUtf8(segments[1]));
         } catch (err) {
           if (err instanceof Error) {
             err.message = `Can't parse token payload '${segments[0]}`;
@@ -37463,7 +37463,7 @@ var require_oauth2client = __commonJS({
         if (envelope.alg === "ES256") {
           signature = formatEcdsa.joseToDer(signature, "ES256").toString("base64");
         }
-        const verified = await crypto8.verify(cert2, signed, signature);
+        const verified = await crypto9.verify(cert2, signed, signature);
         if (!verified) {
           throw new Error("Invalid token signature: " + jwt2);
         }
@@ -37838,14 +37838,14 @@ var require_buffer_equal_constant_time = __commonJS({
 var require_jwa = __commonJS({
   "node_modules/jwa/index.js"(exports2, module2) {
     var Buffer4 = require_safe_buffer().Buffer;
-    var crypto8 = require("crypto");
+    var crypto9 = require("crypto");
     var formatEcdsa = require_ecdsa_sig_formatter();
     var util = require("util");
     var MSG_INVALID_ALGORITHM = '"%s" is not a valid algorithm.\n  Supported algorithms are:\n  "HS256", "HS384", "HS512", "RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512" and "none".';
     var MSG_INVALID_SECRET = "secret must be a string or buffer";
     var MSG_INVALID_VERIFIER_KEY = "key must be a string or a buffer";
     var MSG_INVALID_SIGNER_KEY = "key must be a string, a buffer or an object";
-    var supportsKeyObjects = typeof crypto8.createPublicKey === "function";
+    var supportsKeyObjects = typeof crypto9.createPublicKey === "function";
     if (supportsKeyObjects) {
       MSG_INVALID_VERIFIER_KEY += " or a KeyObject";
       MSG_INVALID_SECRET += "or a KeyObject";
@@ -37935,17 +37935,17 @@ var require_jwa = __commonJS({
       return function sign(thing, secret) {
         checkIsSecretKey(secret);
         thing = normalizeInput(thing);
-        var hmac = crypto8.createHmac("sha" + bits, secret);
+        var hmac = crypto9.createHmac("sha" + bits, secret);
         var sig = (hmac.update(thing), hmac.digest("base64"));
         return fromBase64(sig);
       };
     }
     var bufferEqual;
-    var timingSafeEqual2 = "timingSafeEqual" in crypto8 ? function timingSafeEqual3(a, b) {
+    var timingSafeEqual2 = "timingSafeEqual" in crypto9 ? function timingSafeEqual3(a, b) {
       if (a.byteLength !== b.byteLength) {
         return false;
       }
-      return crypto8.timingSafeEqual(a, b);
+      return crypto9.timingSafeEqual(a, b);
     } : function timingSafeEqual3(a, b) {
       if (!bufferEqual) {
         bufferEqual = require_buffer_equal_constant_time();
@@ -37962,7 +37962,7 @@ var require_jwa = __commonJS({
       return function sign(thing, privateKey) {
         checkIsPrivateKey(privateKey);
         thing = normalizeInput(thing);
-        var signer = crypto8.createSign("RSA-SHA" + bits);
+        var signer = crypto9.createSign("RSA-SHA" + bits);
         var sig = (signer.update(thing), signer.sign(privateKey, "base64"));
         return fromBase64(sig);
       };
@@ -37972,7 +37972,7 @@ var require_jwa = __commonJS({
         checkIsPublicKey(publicKey);
         thing = normalizeInput(thing);
         signature = toBase64(signature);
-        var verifier = crypto8.createVerify("RSA-SHA" + bits);
+        var verifier = crypto9.createVerify("RSA-SHA" + bits);
         verifier.update(thing);
         return verifier.verify(publicKey, signature, "base64");
       };
@@ -37981,11 +37981,11 @@ var require_jwa = __commonJS({
       return function sign(thing, privateKey) {
         checkIsPrivateKey(privateKey);
         thing = normalizeInput(thing);
-        var signer = crypto8.createSign("RSA-SHA" + bits);
+        var signer = crypto9.createSign("RSA-SHA" + bits);
         var sig = (signer.update(thing), signer.sign({
           key: privateKey,
-          padding: crypto8.constants.RSA_PKCS1_PSS_PADDING,
-          saltLength: crypto8.constants.RSA_PSS_SALTLEN_DIGEST
+          padding: crypto9.constants.RSA_PKCS1_PSS_PADDING,
+          saltLength: crypto9.constants.RSA_PSS_SALTLEN_DIGEST
         }, "base64"));
         return fromBase64(sig);
       };
@@ -37995,12 +37995,12 @@ var require_jwa = __commonJS({
         checkIsPublicKey(publicKey);
         thing = normalizeInput(thing);
         signature = toBase64(signature);
-        var verifier = crypto8.createVerify("RSA-SHA" + bits);
+        var verifier = crypto9.createVerify("RSA-SHA" + bits);
         verifier.update(thing);
         return verifier.verify({
           key: publicKey,
-          padding: crypto8.constants.RSA_PKCS1_PSS_PADDING,
-          saltLength: crypto8.constants.RSA_PSS_SALTLEN_DIGEST
+          padding: crypto9.constants.RSA_PKCS1_PSS_PADDING,
+          saltLength: crypto9.constants.RSA_PSS_SALTLEN_DIGEST
         }, signature, "base64");
       };
     }
@@ -40576,14 +40576,14 @@ var require_awsrequestsigner = __commonJS({
       }
     };
     exports2.AwsRequestSigner = AwsRequestSigner;
-    async function sign(crypto8, key, msg) {
-      return await crypto8.signWithHmacSha256(key, msg);
+    async function sign(crypto9, key, msg) {
+      return await crypto9.signWithHmacSha256(key, msg);
     }
-    async function getSigningKey(crypto8, key, dateStamp, region, serviceName) {
-      const kDate = await sign(crypto8, `AWS4${key}`, dateStamp);
-      const kRegion = await sign(crypto8, kDate, region);
-      const kService = await sign(crypto8, kRegion, serviceName);
-      const kSigning = await sign(crypto8, kService, "aws4_request");
+    async function getSigningKey(crypto9, key, dateStamp, region, serviceName) {
+      const kDate = await sign(crypto9, `AWS4${key}`, dateStamp);
+      const kRegion = await sign(crypto9, kDate, region);
+      const kService = await sign(crypto9, kRegion, serviceName);
+      const kSigning = await sign(crypto9, kService, "aws4_request");
       return kSigning;
     }
     async function generateAuthenticationHeaderMap(options) {
@@ -41549,7 +41549,7 @@ var require_gdchclient = __commonJS({
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.GdchClient = exports2.GDCH_SERVICE_ACCOUNT_TYPE = void 0;
-    var crypto8 = require("crypto");
+    var crypto9 = require("crypto");
     var fs6 = require("fs");
     var https3 = require("https");
     var oauth2client_1 = require_oauth2client();
@@ -41740,7 +41740,7 @@ var require_gdchclient = __commonJS({
         const encodedHeader = this.base64UrlEncode(JSON.stringify(header));
         const encodedPayload = this.base64UrlEncode(JSON.stringify(payload));
         const signingInput = `${encodedHeader}.${encodedPayload}`;
-        const signature = crypto8.sign("sha256", Buffer.from(signingInput), {
+        const signature = crypto9.sign("sha256", Buffer.from(signingInput), {
           key: this.privateKey,
           dsaEncoding: "ieee-p1363"
         });
@@ -42603,24 +42603,24 @@ var require_googleauth = __commonJS({
           const signed = await client.sign(data);
           return signed.signedBlob;
         }
-        const crypto8 = (0, crypto_1.createCrypto)();
+        const crypto9 = (0, crypto_1.createCrypto)();
         if (client instanceof jwtclient_1.JWT && client.key) {
-          const sign = await crypto8.sign(client.key, data);
+          const sign = await crypto9.sign(client.key, data);
           return sign;
         }
         const creds = await this.getCredentials();
         if (!creds.client_email) {
           throw new Error("Cannot sign data without `client_email`.");
         }
-        return this.signBlob(crypto8, creds.client_email, data, endpoint);
+        return this.signBlob(crypto9, creds.client_email, data, endpoint);
       }
-      async signBlob(crypto8, emailOrUniqueId, data, endpoint) {
+      async signBlob(crypto9, emailOrUniqueId, data, endpoint) {
         const url2 = new URL(endpoint + `${emailOrUniqueId}:signBlob`);
         const res = await this.request({
           method: "POST",
           url: url2.href,
           data: {
-            payload: crypto8.encodeBase64StringUtf8(data)
+            payload: crypto9.encodeBase64StringUtf8(data)
           },
           retry: true,
           retryConfig: {
@@ -55633,8 +55633,8 @@ var require_crypto_signer = __commonJS({
        * @inheritDoc
        */
       sign(buffer) {
-        const crypto8 = require("node:crypto");
-        const sign = crypto8.createSign("RSA-SHA256");
+        const crypto9 = require("node:crypto");
+        const sign = crypto9.createSign("RSA-SHA256");
         sign.update(buffer);
         return Promise.resolve(sign.sign(this.credential.privateKey));
       }
@@ -59643,9 +59643,9 @@ var require_webcrypto = __commonJS({
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.isCryptoKey = void 0;
-    var crypto8 = require("crypto");
+    var crypto9 = require("crypto");
     var util = require("util");
-    var webcrypto2 = crypto8.webcrypto;
+    var webcrypto2 = crypto9.webcrypto;
     exports2.default = webcrypto2;
     exports2.isCryptoKey = util.types.isCryptoKey ? (key) => util.types.isCryptoKey(key) : (key) => false;
   }
@@ -62296,22 +62296,22 @@ var require_sign3 = __commonJS({
   "node_modules/jose/dist/node/cjs/runtime/sign.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
-    var crypto8 = require("crypto");
+    var crypto9 = require("crypto");
     var util_1 = require("util");
     var dsa_digest_js_1 = require_dsa_digest();
     var hmac_digest_js_1 = require_hmac_digest();
     var node_key_js_1 = require_node_key();
     var get_sign_verify_key_js_1 = require_get_sign_verify_key();
     var oneShotSign;
-    if (crypto8.sign.length > 3) {
-      oneShotSign = (0, util_1.promisify)(crypto8.sign);
+    if (crypto9.sign.length > 3) {
+      oneShotSign = (0, util_1.promisify)(crypto9.sign);
     } else {
-      oneShotSign = crypto8.sign;
+      oneShotSign = crypto9.sign;
     }
     var sign = async (alg, key, data) => {
       const keyObject = (0, get_sign_verify_key_js_1.default)(alg, key, "sign");
       if (alg.startsWith("HS")) {
-        const hmac = crypto8.createHmac((0, hmac_digest_js_1.default)(alg), keyObject);
+        const hmac = crypto9.createHmac((0, hmac_digest_js_1.default)(alg), keyObject);
         hmac.update(data);
         return hmac.digest();
       }
@@ -62326,7 +62326,7 @@ var require_verify2 = __commonJS({
   "node_modules/jose/dist/node/cjs/runtime/verify.js"(exports2) {
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
-    var crypto8 = require("crypto");
+    var crypto9 = require("crypto");
     var util_1 = require("util");
     var dsa_digest_js_1 = require_dsa_digest();
     var node_key_js_1 = require_node_key();
@@ -62334,10 +62334,10 @@ var require_verify2 = __commonJS({
     var get_sign_verify_key_js_1 = require_get_sign_verify_key();
     var flags_js_1 = require_flags();
     var oneShotVerify;
-    if (crypto8.verify.length > 4 && flags_js_1.oneShotCallback) {
-      oneShotVerify = (0, util_1.promisify)(crypto8.verify);
+    if (crypto9.verify.length > 4 && flags_js_1.oneShotCallback) {
+      oneShotVerify = (0, util_1.promisify)(crypto9.verify);
     } else {
-      oneShotVerify = crypto8.verify;
+      oneShotVerify = crypto9.verify;
     }
     var verify = async (alg, key, signature, data) => {
       const keyObject = (0, get_sign_verify_key_js_1.default)(alg, key, "verify");
@@ -62345,7 +62345,7 @@ var require_verify2 = __commonJS({
         const expected = await (0, sign_js_1.default)(alg, keyObject, data);
         const actual = signature;
         try {
-          return crypto8.timingSafeEqual(actual, expected);
+          return crypto9.timingSafeEqual(actual, expected);
         } catch {
           return false;
         }
@@ -68567,7 +68567,7 @@ var require_firestore_client_config = __commonJS({
 var require_object_hash = __commonJS({
   "node_modules/object-hash/index.js"(exports2, module2) {
     "use strict";
-    var crypto8 = require("crypto");
+    var crypto9 = require("crypto");
     exports2 = module2.exports = objectHash;
     function objectHash(object2, options) {
       options = applyDefaults(object2, options);
@@ -68585,7 +68585,7 @@ var require_object_hash = __commonJS({
     exports2.keysMD5 = function(object2) {
       return objectHash(object2, { algorithm: "md5", encoding: "hex", excludeValues: true });
     };
-    var hashes = crypto8.getHashes ? crypto8.getHashes().slice() : ["sha1", "md5"];
+    var hashes = crypto9.getHashes ? crypto9.getHashes().slice() : ["sha1", "md5"];
     hashes.push("passthrough");
     var encodings = ["buffer", "hex", "binary", "base64"];
     function applyDefaults(object2, sourceOptions) {
@@ -68631,7 +68631,7 @@ var require_object_hash = __commonJS({
     function hash2(object2, options) {
       var hashingStream;
       if (options.algorithm !== "passthrough") {
-        hashingStream = crypto8.createHash(options.algorithm);
+        hashingStream = crypto9.createHash(options.algorithm);
       } else {
         hashingStream = new PassThrough3();
       }
@@ -81015,22 +81015,22 @@ var require_crypto5 = __commonJS({
     "use strict";
     Object.defineProperty(exports2, "__esModule", { value: true });
     exports2.NodeCrypto = void 0;
-    var crypto8 = require("crypto");
+    var crypto9 = require("crypto");
     var NodeCrypto = class {
       async sha256DigestBase64(str) {
-        return crypto8.createHash("sha256").update(str).digest("base64");
+        return crypto9.createHash("sha256").update(str).digest("base64");
       }
       randomBytesBase64(count) {
-        return crypto8.randomBytes(count).toString("base64");
+        return crypto9.randomBytes(count).toString("base64");
       }
       async verify(pubkey, data, signature) {
-        const verifier = crypto8.createVerify("RSA-SHA256");
+        const verifier = crypto9.createVerify("RSA-SHA256");
         verifier.update(data);
         verifier.end();
         return verifier.verify(pubkey, signature, "base64");
       }
       async sign(privateKey, data) {
-        const signer = crypto8.createSign("RSA-SHA256");
+        const signer = crypto9.createSign("RSA-SHA256");
         signer.update(data);
         signer.end();
         return signer.sign(privateKey, "base64");
@@ -81048,7 +81048,7 @@ var require_crypto5 = __commonJS({
        *   string in hexadecimal encoding.
        */
       async sha256DigestHex(str) {
-        return crypto8.createHash("sha256").update(str).digest("hex");
+        return crypto9.createHash("sha256").update(str).digest("hex");
       }
       /**
        * Computes the HMAC hash of a message using the provided crypto key and the
@@ -81060,7 +81060,7 @@ var require_crypto5 = __commonJS({
        */
       async signWithHmacSha256(key, msg) {
         const cryptoKey = typeof key === "string" ? key : toBuffer(key);
-        return toArrayBuffer(crypto8.createHmac("sha256", cryptoKey).update(msg).digest());
+        return toArrayBuffer(crypto9.createHmac("sha256", cryptoKey).update(msg).digest());
       }
     };
     exports2.NodeCrypto = NodeCrypto;
@@ -81616,10 +81616,10 @@ var require_oauth2client2 = __commonJS({
        * https://github.com/googleapis/google-auth-library-nodejs/blob/main/samples/oauth2-codeVerifier.js
        */
       async generateCodeVerifierAsync() {
-        const crypto8 = (0, crypto_1.createCrypto)();
-        const randomString2 = crypto8.randomBytesBase64(96);
+        const crypto9 = (0, crypto_1.createCrypto)();
+        const randomString2 = crypto9.randomBytesBase64(96);
         const codeVerifier = randomString2.replace(/\+/g, "~").replace(/=/g, "_").replace(/\//g, "-");
-        const unencodedCodeChallenge = await crypto8.sha256DigestBase64(codeVerifier);
+        const unencodedCodeChallenge = await crypto9.sha256DigestBase64(codeVerifier);
         const codeChallenge = unencodedCodeChallenge.split("=")[0].replace(/\+/g, "-").replace(/\//g, "_");
         return { codeVerifier, codeChallenge };
       }
@@ -82063,7 +82063,7 @@ var require_oauth2client2 = __commonJS({
        * @return Returns a promise resolving to LoginTicket on verification.
        */
       async verifySignedJwtWithCertsAsync(jwt2, certs, requiredAudience, issuers, maxExpiry) {
-        const crypto8 = (0, crypto_1.createCrypto)();
+        const crypto9 = (0, crypto_1.createCrypto)();
         if (!maxExpiry) {
           maxExpiry = _OAuth2Client.DEFAULT_MAX_TOKEN_LIFETIME_SECS_;
         }
@@ -82076,7 +82076,7 @@ var require_oauth2client2 = __commonJS({
         let envelope;
         let payload;
         try {
-          envelope = JSON.parse(crypto8.decodeBase64StringUtf8(segments[0]));
+          envelope = JSON.parse(crypto9.decodeBase64StringUtf8(segments[0]));
         } catch (err) {
           if (err instanceof Error) {
             err.message = `Can't parse token envelope: ${segments[0]}': ${err.message}`;
@@ -82087,7 +82087,7 @@ var require_oauth2client2 = __commonJS({
           throw new Error("Can't parse token envelope: " + segments[0]);
         }
         try {
-          payload = JSON.parse(crypto8.decodeBase64StringUtf8(segments[1]));
+          payload = JSON.parse(crypto9.decodeBase64StringUtf8(segments[1]));
         } catch (err) {
           if (err instanceof Error) {
             err.message = `Can't parse token payload '${segments[0]}`;
@@ -82104,7 +82104,7 @@ var require_oauth2client2 = __commonJS({
         if (envelope.alg === "ES256") {
           signature = formatEcdsa.joseToDer(signature, "ES256").toString("base64");
         }
-        const verified = await crypto8.verify(cert2, signed, signature);
+        const verified = await crypto9.verify(cert2, signed, signature);
         if (!verified) {
           throw new Error("Invalid token signature: " + jwt2);
         }
@@ -86322,14 +86322,14 @@ var require_awsrequestsigner2 = __commonJS({
       }
     };
     exports2.AwsRequestSigner = AwsRequestSigner;
-    async function sign(crypto8, key, msg) {
-      return await crypto8.signWithHmacSha256(key, msg);
+    async function sign(crypto9, key, msg) {
+      return await crypto9.signWithHmacSha256(key, msg);
     }
-    async function getSigningKey(crypto8, key, dateStamp, region, serviceName) {
-      const kDate = await sign(crypto8, `AWS4${key}`, dateStamp);
-      const kRegion = await sign(crypto8, kDate, region);
-      const kService = await sign(crypto8, kRegion, serviceName);
-      const kSigning = await sign(crypto8, kService, "aws4_request");
+    async function getSigningKey(crypto9, key, dateStamp, region, serviceName) {
+      const kDate = await sign(crypto9, `AWS4${key}`, dateStamp);
+      const kRegion = await sign(crypto9, kDate, region);
+      const kService = await sign(crypto9, kRegion, serviceName);
+      const kSigning = await sign(crypto9, kService, "aws4_request");
       return kSigning;
     }
     async function generateAuthenticationHeaderMap(options) {
@@ -87914,24 +87914,24 @@ var require_googleauth2 = __commonJS({
           const signed = await client.sign(data);
           return signed.signedBlob;
         }
-        const crypto8 = (0, crypto_1.createCrypto)();
+        const crypto9 = (0, crypto_1.createCrypto)();
         if (client instanceof jwtclient_1.JWT && client.key) {
-          const sign = await crypto8.sign(client.key, data);
+          const sign = await crypto9.sign(client.key, data);
           return sign;
         }
         const creds = await this.getCredentials();
         if (!creds.client_email) {
           throw new Error("Cannot sign data without `client_email`.");
         }
-        return this.signBlob(crypto8, creds.client_email, data, endpoint);
+        return this.signBlob(crypto9, creds.client_email, data, endpoint);
       }
-      async signBlob(crypto8, emailOrUniqueId, data, endpoint) {
+      async signBlob(crypto9, emailOrUniqueId, data, endpoint) {
         const url2 = new URL(endpoint + `${emailOrUniqueId}:signBlob`);
         const res = await this.request({
           method: "POST",
           url: url2.href,
           data: {
-            payload: crypto8.encodeBase64StringUtf8(data)
+            payload: crypto9.encodeBase64StringUtf8(data)
           },
           retry: true,
           retryConfig: {
@@ -217866,6 +217866,10 @@ function calculateOrderCommission(order) {
 }
 function computeFinancialSummaryReport(orders, subscriptions = []) {
   let completedOrdersCount = 0;
+  let completedSalesAmount = 0;
+  let pendingOrdersCount = 0;
+  let pendingPaymentsCount = 0;
+  let pendingPaymentsAmount = 0;
   let cancelledOrRejectedCount = 0;
   let grossMerchandiseValue = 0;
   let totalGstCollected = 0;
@@ -217888,6 +217892,13 @@ function computeFinancialSummaryReport(orders, subscriptions = []) {
       totalDeliveryCharges += delivery;
       if (isCompletedOrder(order.status)) {
         completedOrdersCount += 1;
+        completedSalesAmount += total;
+      } else {
+        pendingOrdersCount += 1;
+      }
+      if (order.paymentStatus === "pending" || order.paymentStatus === "cod_due") {
+        pendingPaymentsCount += 1;
+        pendingPaymentsAmount += total;
       }
     }
     if (order.paymentMethod === "stripe") {
@@ -217924,6 +217935,10 @@ function computeFinancialSummaryReport(orders, subscriptions = []) {
   return {
     totalOrdersCount: orders.length,
     completedOrdersCount,
+    completedSalesAmount: Math.round(completedSalesAmount * 100) / 100,
+    pendingOrdersCount,
+    pendingPaymentsCount,
+    pendingPaymentsAmount: Math.round(pendingPaymentsAmount * 100) / 100,
     cancelledOrRejectedCount,
     grossMerchandiseValue: Math.round(grossMerchandiseValue * 100) / 100,
     totalGstCollected: Math.round(totalGstCollected * 100) / 100,
@@ -217941,6 +217956,1430 @@ function computeFinancialSummaryReport(orders, subscriptions = []) {
     subscriptionRevenueCollected: Math.round(subscriptionRevenueCollected * 100) / 100,
     totalPlatformEarnings
   };
+}
+
+// server/shadowfaxService.ts
+var import_node_crypto = __toESM(require("node:crypto"), 1);
+var DEFAULT_STAGING_HOST = "https://dale.staging.shadowfax.in/api";
+var DEFAULT_PROD_HOST = "https://dale.shadowfax.in/api";
+var MAX_IN_MEMORY_BOOKINGS = 250;
+var MAX_IN_MEMORY_WEBHOOKS = 80;
+var MAX_DEDUP_KEYS = 500;
+var SHADOWFAX_FETCH_TIMEOUT_MS = 12e3;
+function parseEnvMode(raw) {
+  const v = (raw || "").trim().toLowerCase();
+  if (v === "production" || v === "prod" || v === "live") return "production";
+  if (v === "staging" || v === "stage" || v === "test") return "staging";
+  return "disabled";
+}
+function normalizeRoutePath(raw) {
+  const cleaned = (raw || "").trim();
+  if (!cleaned) return "";
+  if (/^https?:\/\//i.test(cleaned)) {
+    throw new Error("Route path env var must be a relative path starting with /.");
+  }
+  return cleaned.startsWith("/") ? cleaned : `/${cleaned}`;
+}
+function validateShadowfaxBaseUrl(rawUrl, fallback) {
+  const candidate = (rawUrl || fallback).trim().replace(/\/+$/, "");
+  let parsed;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    return { ok: false, error: `Invalid Shadowfax base URL format.` };
+  }
+  if (parsed.protocol !== "https:") {
+    return { ok: false, error: "Shadowfax base URL must use HTTPS." };
+  }
+  const host = parsed.hostname.toLowerCase();
+  const isOfficialShadowfaxHost = host === "shadowfax.in" || host.endsWith(".shadowfax.in");
+  if (!isOfficialShadowfaxHost) {
+    return {
+      ok: false,
+      error: `Blocked non-Shadowfax host (${host}). Only official *.shadowfax.in hosts are permitted.`
+    };
+  }
+  let normalizedPath = parsed.pathname.replace(/\/+$/, "");
+  if (!normalizedPath && (host === "dale.staging.shadowfax.in" || host === "dale.shadowfax.in")) {
+    normalizedPath = "/api";
+  }
+  return { ok: true, url: `${parsed.protocol}//${parsed.host}${normalizedPath}` };
+}
+function joinShadowfaxUrl(baseUrl, routePath) {
+  const cleanBase = baseUrl.replace(/\/+$/, "");
+  let cleanPath = routePath.startsWith("/") ? routePath : `/${routePath}`;
+  if (cleanBase.toLowerCase().endsWith("/api") && /^\/api(?=\/|$)/i.test(cleanPath)) {
+    cleanPath = cleanPath.replace(/^\/api/i, "") || "/";
+  }
+  return `${cleanBase}${cleanPath}`;
+}
+function isHtmlResponse(contentType, bodyText) {
+  const ct = String(contentType || "").toLowerCase();
+  if (ct.includes("text/html") || ct.includes("application/xhtml")) return true;
+  const head = String(bodyText || "").trimStart().slice(0, 120).toLowerCase();
+  return head.startsWith("<!doctype html") || head.startsWith("<html") || head.startsWith("<head") || head.startsWith("<body") || /^<\?xml[\s\S]{0,80}<html/i.test(head);
+}
+function summarizeHtmlDiagnostic(bodyText, secrets) {
+  const titleMatch = String(bodyText || "").match(/<title[^>]*>([\s\S]{1,120}?)<\/title>/i);
+  const rawSummary = titleMatch ? titleMatch[1].replace(/\s+/g, " ").trim() : "HTML error page returned";
+  return redactShadowfaxSecrets(rawSummary.slice(0, 100), secrets);
+}
+function sanitizeTrackingUrl(raw) {
+  if (typeof raw !== "string") return void 0;
+  const trimmed = raw.trim();
+  if (!trimmed) return void 0;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:") return void 0;
+    return parsed.toString();
+  } catch {
+    return void 0;
+  }
+}
+function redactShadowfaxSecrets(input2, secrets = []) {
+  let out = String(input2 || "");
+  for (const s2 of secrets) {
+    if (s2 && s2.length >= 6) {
+      out = out.split(s2).join("[REDACTED_SHADOWFAX_TOKEN]");
+    }
+  }
+  out = out.replace(/(Authorization["']?\s*[:=]\s*["']?(?:Token|Bearer)\s+)[^\s"',}]+/gi, "$1[REDACTED]");
+  out = out.replace(/(api[_-]?token["']?\s*[:=]\s*["']?)[^\s"',}]+/gi, "$1[REDACTED]");
+  return out;
+}
+function normalizeShadowfaxStatus(rawStatus) {
+  const s2 = String(rawStatus || "").trim().toLowerCase().replace(/[\s\-]+/g, "_");
+  if (!s2) return "requested";
+  if (s2.includes("cancel")) return "cancelled";
+  if (s2 === "delivered" || s2.includes("delivery_complete") || s2.includes("drop_complete")) return "delivered";
+  if (s2.includes("out_for_delivery") || s2 === "ofd" || s2.includes("dispatched")) return "out_for_delivery";
+  if (s2.includes("pickup_complete") || s2.includes("picked_up") || s2.includes("in_transit") || s2.includes("collected")) {
+    return "picked_up";
+  }
+  if (s2.includes("rider_assigned") || s2.includes("driver_assigned") || s2.includes("allotted") || s2.includes("assigned") || s2.includes("accepted")) {
+    return "rider_assigned";
+  }
+  if (s2.includes("ndr") || s2.includes("attempted") || s2.includes("on_hold") || s2.includes("reattempt")) {
+    return "ndr";
+  }
+  if (s2.includes("fail") || s2.includes("lost") || s2.includes("rto") || s2.includes("reject")) {
+    return "failed";
+  }
+  return "requested";
+}
+function verifyShadowfaxWebhookSecret(params) {
+  const secret = (params.configuredSecret || "").trim();
+  if (!secret) return false;
+  const expectedBuf = Buffer.from(secret, "utf8");
+  if (params.headerSecret) {
+    const providedBuf = Buffer.from(params.headerSecret.trim(), "utf8");
+    if (providedBuf.length === expectedBuf.length && import_node_crypto.default.timingSafeEqual(providedBuf, expectedBuf)) {
+      return true;
+    }
+  }
+  if (params.headerSignature) {
+    const sigClean = params.headerSignature.trim().replace(/^sha256=/i, "");
+    const computedHex = import_node_crypto.default.createHmac("sha256", secret).update(params.rawBody, "utf8").digest("hex");
+    const providedBuf = Buffer.from(sigClean, "utf8");
+    const computedBuf = Buffer.from(computedHex, "utf8");
+    if (providedBuf.length === computedBuf.length && import_node_crypto.default.timingSafeEqual(providedBuf, computedBuf)) {
+      return true;
+    }
+  }
+  return false;
+}
+function mapShadowfaxError(status, bodyText, secrets, options) {
+  const isHtml = isHtmlResponse(options?.contentType, bodyText);
+  const endpoint = options?.endpoint;
+  const endpointHint = endpoint ? ` (${endpoint})` : "";
+  const lower2 = (bodyText || "").toLowerCase();
+  const safeSnippet = isHtml ? summarizeHtmlDiagnostic(bodyText, secrets) : redactShadowfaxSecrets(String(bodyText || "").replace(/\s+/g, " ").trim().slice(0, 180), secrets);
+  if (status === 404) {
+    return {
+      ok: false,
+      code: "ENDPOINT_NOT_FOUND",
+      message: isHtml ? `Shadowfax returned HTTP 404 HTML${endpointHint}. Verify the base URL uses /api and the endpoint path matches your Shadowfax Forward Logistics API documentation.` : `Shadowfax endpoint not found (HTTP 404)${endpointHint}.${safeSnippet ? ` ${safeSnippet}` : ""} Verify the endpoint path in your Shadowfax API docs.`,
+      retryable: false,
+      upstreamStatus: 404,
+      endpoint
+    };
+  }
+  if (status === 401 || status === 403) {
+    return {
+      ok: false,
+      code: "AUTH_FAILED",
+      message: "Shadowfax rejected the API token or access is not yet approved for this environment.",
+      retryable: false,
+      upstreamStatus: status,
+      endpoint
+    };
+  }
+  if (!isHtml && (lower2.includes("not serviceable") || lower2.includes("unserviceable") || lower2.includes("pincode not covered") || lower2.includes("area not covered"))) {
+    return {
+      ok: false,
+      code: "UNSERVICEABLE",
+      message: "This pickup/drop location is currently not serviceable by Shadowfax. Please use Self Delivery.",
+      retryable: false,
+      upstreamStatus: status,
+      endpoint
+    };
+  }
+  if (!isHtml && (lower2.includes("no rider") || lower2.includes("rider unavailable") || lower2.includes("no fleet") || lower2.includes("capacity") || lower2.includes("no delivery partner"))) {
+    return {
+      ok: false,
+      code: "NO_RIDERS_AVAILABLE",
+      message: "No Shadowfax riders are available nearby right now. Please retry shortly or switch to Self Delivery.",
+      retryable: true,
+      upstreamStatus: status,
+      endpoint
+    };
+  }
+  if (status === 409 || !isHtml && (lower2.includes("already exists") || lower2.includes("duplicate"))) {
+    return {
+      ok: false,
+      code: "DUPLICATE_BOOKING",
+      message: "A Shadowfax delivery booking already exists for this order.",
+      retryable: false,
+      upstreamStatus: status,
+      endpoint
+    };
+  }
+  return {
+    ok: false,
+    code: "PROVIDER_ERROR",
+    message: isHtml ? `Shadowfax returned an unexpected HTML response (HTTP ${status})${endpointHint} \u2014 ${safeSnippet}.` : safeSnippet ? `Shadowfax API error (${status})${endpointHint}: ${safeSnippet}` : `Shadowfax API returned HTTP ${status}${endpointHint}.`,
+    retryable: status >= 500 || status === 429,
+    upstreamStatus: status,
+    endpoint
+  };
+}
+function extractPincodeFromAddress(address) {
+  const match2 = String(address || "").match(/\b([1-9][0-9]{5})\b/);
+  return match2 ? match2[1] : "";
+}
+var ShadowfaxClient = class {
+  constructor(envSource = process.env) {
+    this.bookingsByOrderId = /* @__PURE__ */ new Map();
+    this.bookingsByAwb = /* @__PURE__ */ new Map();
+    this.webhookLogs = [];
+    this.processedEventKeys = /* @__PURE__ */ new Set();
+    this.inFlightOrderIds = /* @__PURE__ */ new Set();
+    this.envSource = envSource;
+    const requestedDefault = parseEnvMode(envSource.SHADOWFAX_DEFAULT_ENV);
+    this.runtime = {
+      activeEnvironment: "disabled",
+      bareillyPilotApproved: false,
+      lastConnectionCheckAt: null,
+      lastConnectionOk: null,
+      lastConnectionMessage: null,
+      lastWebhookAt: null
+    };
+    if (requestedDefault === "production") {
+      const readiness = this.getProductionReadiness();
+      if (readiness.ready) {
+        this.runtime.activeEnvironment = "production";
+      } else {
+        this.runtime.activeEnvironment = "disabled";
+        this.runtime.lastConnectionOk = false;
+        this.runtime.lastConnectionMessage = `Production auto-activation blocked: ${readiness.blockers.join(" ")}`;
+      }
+    } else if (requestedDefault === "staging") {
+      this.runtime.activeEnvironment = "staging";
+    }
+  }
+  getConfig() {
+    const e2 = this.envSource;
+    const safePath = (val) => {
+      try {
+        return normalizeRoutePath(val);
+      } catch {
+        return "";
+      }
+    };
+    return {
+      defaultEnvironment: parseEnvMode(e2.SHADOWFAX_DEFAULT_ENV),
+      activeEnvironment: this.runtime.activeEnvironment,
+      bareillyPilotApproved: this.runtime.bareillyPilotApproved,
+      stagingBaseUrl: (e2.SHADOWFAX_STAGING_BASE_URL || DEFAULT_STAGING_HOST).trim(),
+      prodBaseUrl: (e2.SHADOWFAX_PROD_BASE_URL || DEFAULT_PROD_HOST).trim(),
+      stagingToken: (e2.SHADOWFAX_STAGING_API_TOKEN || "").trim(),
+      prodToken: (e2.SHADOWFAX_PROD_API_TOKEN || "").trim(),
+      authHeaderPrefix: (e2.SHADOWFAX_AUTH_HEADER_PREFIX || "Token").trim() || "Token",
+      webhookSecret: (e2.SHADOWFAX_WEBHOOK_SECRET || "").trim(),
+      otpEnabled: String(e2.SHADOWFAX_OTP_ENABLED || "").trim().toLowerCase() === "true",
+      paths: {
+        serviceability: safePath(e2.SHADOWFAX_SERVICEABILITY_PATH),
+        quote: safePath(e2.SHADOWFAX_QUOTE_PATH),
+        createOrder: safePath(e2.SHADOWFAX_CREATE_ORDER_PATH),
+        trackOrder: safePath(e2.SHADOWFAX_TRACK_ORDER_PATH),
+        cancelOrder: safePath(e2.SHADOWFAX_CANCEL_ORDER_PATH)
+      }
+    };
+  }
+  getSecrets(cfg) {
+    return [cfg.stagingToken, cfg.prodToken, cfg.webhookSecret].filter(Boolean);
+  }
+  resolveActiveTarget(overrideEnv) {
+    const cfg = this.getConfig();
+    const chosen = overrideEnv || cfg.activeEnvironment;
+    if (chosen === "disabled") {
+      return {
+        ok: false,
+        code: "SHADOWFAX_DISABLED",
+        message: "Shadowfax delivery integration is currently disabled by Admin. Please use Self Delivery.",
+        retryable: false
+      };
+    }
+    const rawBase = chosen === "production" ? cfg.prodBaseUrl : cfg.stagingBaseUrl;
+    const fallback = chosen === "production" ? DEFAULT_PROD_HOST : DEFAULT_STAGING_HOST;
+    const validBase = validateShadowfaxBaseUrl(rawBase, fallback);
+    if (!validBase.ok) {
+      return {
+        ok: false,
+        code: "INVALID_BASE_URL",
+        message: validBase.error,
+        retryable: false
+      };
+    }
+    const token = chosen === "production" ? cfg.prodToken : cfg.stagingToken;
+    if (!token) {
+      const varName = chosen === "production" ? "SHADOWFAX_PROD_API_TOKEN" : "SHADOWFAX_STAGING_API_TOKEN";
+      return {
+        ok: false,
+        code: "TOKEN_NOT_CONFIGURED",
+        message: `${chosen === "production" ? "Production" : "Staging"} API token is not set on the backend (${varName}).`,
+        retryable: false
+      };
+    }
+    return {
+      ok: true,
+      env: chosen,
+      baseUrl: validBase.url,
+      token,
+      authHeaderPrefix: cfg.authHeaderPrefix
+    };
+  }
+  getProductionReadiness() {
+    const cfg = this.getConfig();
+    const blockers = [];
+    const prodBaseValid = validateShadowfaxBaseUrl(cfg.prodBaseUrl, DEFAULT_PROD_HOST);
+    if (!prodBaseValid.ok) {
+      blockers.push(`Invalid Production base URL: ${prodBaseValid.error}`);
+    }
+    if (!cfg.prodToken) {
+      blockers.push("SHADOWFAX_PROD_API_TOKEN is missing on the backend server.");
+    }
+    const credentialsSeparated = !cfg.prodToken || !cfg.stagingToken || cfg.prodToken !== cfg.stagingToken;
+    if (!credentialsSeparated) {
+      blockers.push(
+        "SHADOWFAX_PROD_API_TOKEN matches SHADOWFAX_STAGING_API_TOKEN. Use separate Staging and Production credentials."
+      );
+    }
+    const missingPaths = [];
+    if (!cfg.paths.serviceability) missingPaths.push("SHADOWFAX_SERVICEABILITY_PATH");
+    if (!cfg.paths.createOrder) missingPaths.push("SHADOWFAX_CREATE_ORDER_PATH");
+    const requiredPathsReady = missingPaths.length === 0;
+    if (!requiredPathsReady) {
+      blockers.push(`Missing required endpoint path(s): ${missingPaths.join(", ")}.`);
+    }
+    return {
+      ready: blockers.length === 0,
+      prodBaseUrlValid: prodBaseValid.ok,
+      credentialsSeparated,
+      requiredPathsReady,
+      blockers
+    };
+  }
+  updateRuntimeConfig(params) {
+    if (params.activeEnvironment === "production") {
+      const readiness = this.getProductionReadiness();
+      const blockers = [...readiness.blockers];
+      if (!params.confirmProduction) {
+        blockers.push(
+          "Check the Production & Bareilly approval confirmation box before activating Live mode."
+        );
+      }
+      if (blockers.length > 0) {
+        return {
+          ok: false,
+          error: `Cannot activate Production (Live Riders): ${blockers.join(" ")}`
+        };
+      }
+    }
+    this.runtime.activeEnvironment = params.activeEnvironment;
+    if (typeof params.bareillyPilotApproved === "boolean") {
+      this.runtime.bareillyPilotApproved = params.bareillyPilotApproved;
+    }
+    return { ok: true, state: { ...this.runtime } };
+  }
+  getStatusOverview(webhookUrl, adminDbPersistent) {
+    const cfg = this.getConfig();
+    const prodBase = validateShadowfaxBaseUrl(cfg.prodBaseUrl, DEFAULT_PROD_HOST);
+    const stageBase = validateShadowfaxBaseUrl(cfg.stagingBaseUrl, DEFAULT_STAGING_HOST);
+    return {
+      activeEnvironment: cfg.activeEnvironment,
+      defaultEnvironment: cfg.defaultEnvironment,
+      bareillyPilotApproved: cfg.bareillyPilotApproved,
+      stagingHost: stageBase.ok ? stageBase.url : cfg.stagingBaseUrl,
+      productionHost: prodBase.ok ? prodBase.url : cfg.prodBaseUrl,
+      stagingTokenConfigured: Boolean(cfg.stagingToken),
+      productionTokenConfigured: Boolean(cfg.prodToken),
+      webhookSecretConfigured: Boolean(cfg.webhookSecret),
+      webhookUrl,
+      otpEnabled: cfg.otpEnabled,
+      configuredPaths: {
+        serviceability: Boolean(cfg.paths.serviceability),
+        quote: Boolean(cfg.paths.quote),
+        createOrder: Boolean(cfg.paths.createOrder),
+        trackOrder: Boolean(cfg.paths.trackOrder),
+        cancelOrder: Boolean(cfg.paths.cancelOrder)
+      },
+      productionReadiness: this.getProductionReadiness(),
+      adminDbPersistent,
+      lastConnectionCheckAt: this.runtime.lastConnectionCheckAt,
+      lastConnectionOk: this.runtime.lastConnectionOk,
+      lastConnectionMessage: this.runtime.lastConnectionMessage,
+      lastWebhookAt: this.runtime.lastWebhookAt,
+      recentWebhooks: this.webhookLogs.slice(0, 20),
+      bookingsCount: this.bookingsByOrderId.size
+    };
+  }
+  listBookings() {
+    return Array.from(this.bookingsByOrderId.values()).sort(
+      (a, b) => b.updatedAt.localeCompare(a.updatedAt)
+    );
+  }
+  getBookingByOrderId(orderId) {
+    return this.bookingsByOrderId.get(orderId) || null;
+  }
+  getBookingByAwb(awbNumber) {
+    return this.bookingsByAwb.get(awbNumber) || null;
+  }
+  saveBookingInMemory(rec) {
+    this.bookingsByOrderId.set(rec.orderId, rec);
+    if (rec.awbNumber) {
+      this.bookingsByAwb.set(rec.awbNumber, rec);
+    }
+    if (this.bookingsByOrderId.size > MAX_IN_MEMORY_BOOKINGS) {
+      const oldestKey = this.bookingsByOrderId.keys().next().value;
+      if (oldestKey) {
+        const old = this.bookingsByOrderId.get(oldestKey);
+        this.bookingsByOrderId.delete(oldestKey);
+        if (old?.awbNumber) this.bookingsByAwb.delete(old.awbNumber);
+      }
+    }
+  }
+  async persistBookingIfPossible(adminDb, rec) {
+    if (!adminDb) return false;
+    try {
+      await adminDb.collection("shadowfaxBookings").doc(rec.id).set(rec, { merge: true });
+      await adminDb.collection("orders").doc(rec.orderId).set(
+        {
+          deliveryProvider: "shadowfax",
+          shadowfax: {
+            environment: rec.environment,
+            awbNumber: rec.awbNumber,
+            bookingStatus: rec.bookingStatus,
+            rawStatus: rec.rawStatus || "",
+            quotedCharge: rec.quotedCharge,
+            currency: "INR",
+            otpEnabled: rec.otpEnabled,
+            riderName: rec.riderName || "",
+            riderPhone: rec.riderPhone || "",
+            trackingUrl: rec.trackingUrl || "",
+            pickupAddress: rec.pickupAddress,
+            dropAddress: rec.dropAddress,
+            failureReason: rec.failureReason || "",
+            lastSyncedAt: rec.updatedAt
+          }
+        },
+        { merge: true }
+      );
+      return true;
+    } catch (err) {
+      console.error("[Shadowfax Firestore Persist Warning]", err instanceof Error ? err.message : String(err));
+      return false;
+    }
+  }
+  async requestJson(params) {
+    const cfg = this.getConfig();
+    const target = this.resolveActiveTarget(params.overrideEnv);
+    if (!target.ok) return target;
+    const url2 = new URL(joinShadowfaxUrl(target.baseUrl, params.path));
+    if (params.query) {
+      for (const [k, v] of Object.entries(params.query)) {
+        if (v !== void 0 && v !== "") url2.searchParams.set(k, v);
+      }
+    }
+    const safeEndpoint = `${params.method} ${url2.pathname}`;
+    const secrets = this.getSecrets(cfg);
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), SHADOWFAX_FETCH_TIMEOUT_MS);
+    const fetcher = params.fetchImpl || fetch;
+    try {
+      const authHeaderValue = target.authHeaderPrefix.toUpperCase() === "RAW" ? target.token : `${target.authHeaderPrefix} ${target.token}`;
+      const resp = await fetcher(url2.toString(), {
+        method: params.method,
+        headers: {
+          Authorization: authHeaderValue,
+          "Content-Type": "application/json",
+          Accept: "application/json"
+        },
+        body: params.body ? JSON.stringify(params.body) : void 0,
+        signal: controller.signal
+      });
+      const contentType = resp.headers?.get?.("content-type") || "";
+      const text = await resp.text();
+      const htmlBody = isHtmlResponse(contentType, text);
+      if (!resp.ok) {
+        console.warn("[Shadowfax API]", {
+          env: target.env,
+          endpoint: safeEndpoint,
+          status: resp.status,
+          contentType: contentType.split(";")[0] || "unknown",
+          diagnostic: htmlBody ? summarizeHtmlDiagnostic(text, secrets) : redactShadowfaxSecrets(text.replace(/\s+/g, " ").slice(0, 120), secrets)
+        });
+        return mapShadowfaxError(resp.status, text, secrets, {
+          contentType,
+          endpoint: safeEndpoint
+        });
+      }
+      if (htmlBody) {
+        console.warn("[Shadowfax API]", {
+          env: target.env,
+          endpoint: safeEndpoint,
+          status: resp.status,
+          contentType: contentType.split(";")[0] || "text/html",
+          diagnostic: summarizeHtmlDiagnostic(text, secrets)
+        });
+        return {
+          ok: false,
+          code: "PROVIDER_ERROR",
+          message: `Shadowfax returned HTML instead of JSON (${safeEndpoint}) \u2014 verify the endpoint path and API token.`,
+          retryable: false,
+          upstreamStatus: resp.status,
+          endpoint: safeEndpoint
+        };
+      }
+      const trimmed = text.trim();
+      if (!trimmed) {
+        return { ok: true, env: target.env, data: {} };
+      }
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          return { ok: true, env: target.env, data: { value: parsed } };
+        }
+        return { ok: true, env: target.env, data: parsed };
+      } catch {
+        console.warn("[Shadowfax API]", {
+          env: target.env,
+          endpoint: safeEndpoint,
+          status: resp.status,
+          diagnostic: "Invalid JSON response body"
+        });
+        return {
+          ok: false,
+          code: "PROVIDER_ERROR",
+          message: `Shadowfax returned an invalid JSON response (${safeEndpoint}).`,
+          retryable: false,
+          upstreamStatus: resp.status,
+          endpoint: safeEndpoint
+        };
+      }
+    } catch (err) {
+      const isAbort = err instanceof Error && err.name === "AbortError";
+      return {
+        ok: false,
+        code: isAbort ? "TIMEOUT" : "PROVIDER_ERROR",
+        message: isAbort ? "Shadowfax API request timed out. Please retry or use Self Delivery." : redactShadowfaxSecrets(
+          err instanceof Error ? err.message : "Unable to reach Shadowfax API.",
+          secrets
+        ),
+        retryable: true,
+        endpoint: safeEndpoint
+      };
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+  async testConnection(overrideEnv, fetchImpl) {
+    const checkedAt = (/* @__PURE__ */ new Date()).toISOString();
+    const target = this.resolveActiveTarget(overrideEnv);
+    if (!target.ok) {
+      this.runtime.lastConnectionCheckAt = checkedAt;
+      this.runtime.lastConnectionOk = false;
+      this.runtime.lastConnectionMessage = target.message;
+      return {
+        ok: false,
+        environment: overrideEnv || this.runtime.activeEnvironment,
+        message: target.message,
+        checkedAt
+      };
+    }
+    const cfg = this.getConfig();
+    if (!cfg.paths.serviceability) {
+      const msg2 = `${target.env === "production" ? "Production" : "Staging"} token is configured on ${target.baseUrl}. Add SHADOWFAX_SERVICEABILITY_PATH from your SFX 360 API docs to run live endpoint pings.`;
+      this.runtime.lastConnectionCheckAt = checkedAt;
+      this.runtime.lastConnectionOk = true;
+      this.runtime.lastConnectionMessage = msg2;
+      return { ok: true, environment: target.env, message: msg2, checkedAt };
+    }
+    const start = Date.now();
+    const res = await this.requestJson({
+      method: "GET",
+      path: cfg.paths.serviceability,
+      query: { service: "hyperlocal", pincode: "243001" },
+      overrideEnv: target.env,
+      fetchImpl
+    });
+    const latencyMs = Date.now() - start;
+    this.runtime.lastConnectionCheckAt = checkedAt;
+    if (!res.ok) {
+      this.runtime.lastConnectionOk = false;
+      this.runtime.lastConnectionMessage = res.message;
+      return { ok: false, environment: target.env, message: res.message, checkedAt, latencyMs };
+    }
+    const msg = `Connected to Shadowfax ${target.env.toUpperCase()} (${latencyMs} ms).`;
+    this.runtime.lastConnectionOk = true;
+    this.runtime.lastConnectionMessage = msg;
+    return { ok: true, environment: target.env, message: msg, checkedAt, latencyMs };
+  }
+  async checkServiceability(params, fetchImpl) {
+    const target = this.resolveActiveTarget(params.overrideEnv);
+    if (!target.ok) return target;
+    const cfg = this.getConfig();
+    if (!cfg.paths.serviceability) {
+      return {
+        ok: false,
+        code: "PATH_NOT_CONFIGURED",
+        message: "SHADOWFAX_SERVICEABILITY_PATH is not configured yet. Please paste the exact serviceability route from your Shadowfax 360 documentation before checking live Bareilly serviceability.",
+        retryable: false
+      };
+    }
+    const query = {
+      pickup_pincode: params.pickupPincode,
+      delivery_pincode: params.dropPincode,
+      pincode: params.dropPincode
+    };
+    if (typeof params.pickupLat === "number" && typeof params.pickupLng === "number") {
+      query.pickup_lat = String(params.pickupLat);
+      query.pickup_lng = String(params.pickupLng);
+    }
+    if (typeof params.dropLat === "number" && typeof params.dropLng === "number") {
+      query.drop_lat = String(params.dropLat);
+      query.drop_lng = String(params.dropLng);
+    }
+    const res = await this.requestJson({
+      method: "GET",
+      path: cfg.paths.serviceability,
+      query,
+      overrideEnv: params.overrideEnv,
+      fetchImpl
+    });
+    if (!res.ok) return res;
+    const d = res.data;
+    const explicitBool = typeof d.serviceable === "boolean" ? d.serviceable : typeof d.is_serviceable === "boolean" ? d.is_serviceable : typeof d.available === "boolean" ? d.available : true;
+    const quoteRaw = d.delivery_charge ?? d.estimated_charge ?? d.price ?? d.fare;
+    const quotedCharge = quoteRaw !== void 0 && Number.isFinite(Number(quoteRaw)) ? Math.max(0, Math.round(Number(quoteRaw) * 100) / 100) : void 0;
+    return {
+      ok: true,
+      environment: res.env,
+      serviceable: explicitBool,
+      quotedCharge,
+      message: explicitBool ? "Serviceability check passed." : "Location is currently not serviceable by Shadowfax.",
+      raw: d
+    };
+  }
+  async getQuote(params, fetchImpl) {
+    const svc = await this.checkServiceability(params, fetchImpl);
+    if (!svc.ok) return svc;
+    if (!svc.serviceable) {
+      return {
+        ok: false,
+        code: "UNSERVICEABLE",
+        message: "Location is currently not serviceable by Shadowfax. Please use Self Delivery.",
+        retryable: false
+      };
+    }
+    const cfg = this.getConfig();
+    if (!cfg.paths.quote) {
+      return {
+        ok: true,
+        environment: svc.environment,
+        serviceable: true,
+        quoteAvailable: svc.quotedCharge !== void 0,
+        quotedCharge: svc.quotedCharge ?? 0,
+        otpEnabled: cfg.otpEnabled,
+        message: svc.quotedCharge !== void 0 ? `Estimated Shadowfax charge: \u20B9${svc.quotedCharge}` : "Serviceable. Live quote endpoint (SHADOWFAX_QUOTE_PATH) is not configured \u2014 confirm final charge in Shadowfax 360."
+      };
+    }
+    const quoteRes = await this.requestJson({
+      method: "POST",
+      path: cfg.paths.quote,
+      body: {
+        pickup_pincode: params.pickupPincode,
+        drop_pincode: params.dropPincode,
+        pickup_lat: params.pickupLat,
+        pickup_lng: params.pickupLng,
+        drop_lat: params.dropLat,
+        drop_lng: params.dropLng,
+        order_value: params.orderAmount,
+        payment_mode: params.paymentMode
+      },
+      fetchImpl
+    });
+    if (!quoteRes.ok) return quoteRes;
+    const rawFee = quoteRes.data.delivery_charge ?? quoteRes.data.total_charge ?? quoteRes.data.estimated_charge ?? quoteRes.data.price ?? quoteRes.data.fare;
+    const quotedCharge = rawFee !== void 0 && Number.isFinite(Number(rawFee)) ? Math.max(0, Math.round(Number(rawFee) * 100) / 100) : 0;
+    return {
+      ok: true,
+      environment: quoteRes.env,
+      serviceable: true,
+      quoteAvailable: rawFee !== void 0 && Number.isFinite(Number(rawFee)),
+      quotedCharge,
+      otpEnabled: cfg.otpEnabled,
+      message: `Estimated Shadowfax delivery charge: \u20B9${quotedCharge}`
+    };
+  }
+  async createBooking(params, fetchImpl) {
+    const existing = this.bookingsByOrderId.get(params.orderId);
+    if (existing && existing.bookingStatus !== "cancelled" && existing.bookingStatus !== "failed") {
+      return {
+        ok: false,
+        code: "DUPLICATE_BOOKING",
+        message: `Order ${params.orderId} already has active Shadowfax AWB ${existing.awbNumber}.`,
+        retryable: false
+      };
+    }
+    const target = this.resolveActiveTarget();
+    if (!target.ok) return target;
+    const cfg = this.getConfig();
+    if (!cfg.paths.createOrder) {
+      return {
+        ok: false,
+        code: "PATH_NOT_CONFIGURED",
+        message: "SHADOWFAX_CREATE_ORDER_PATH is not configured yet. Please add the exact order creation route from your Shadowfax 360 documentation before booking.",
+        retryable: false
+      };
+    }
+    const payload = {
+      order_details: {
+        order_id: params.orderId,
+        client_order_id: params.orderId,
+        payment_mode: params.paymentMode,
+        total_amount: params.orderAmount,
+        cod_amount: params.paymentMode === "COD" ? params.orderAmount : 0,
+        otp_verification: cfg.otpEnabled,
+        items: params.items.slice(0, 30).map((it) => ({
+          item_name: it.name,
+          quantity: Math.max(1, Math.round(it.quantity || 1)),
+          item_price: Math.max(0, Number(it.price || 0))
+        }))
+      },
+      pickup_details: {
+        store_id: params.shopId,
+        name: params.shopName || params.pickupContactName,
+        contact_name: params.pickupContactName,
+        phone: params.pickupPhone,
+        address_line_1: params.pickupAddress,
+        city: params.pickupCity || "Bareilly",
+        state: params.pickupState || "Uttar Pradesh",
+        pincode: params.pickupPincode,
+        country: "IN",
+        latitude: params.pickupLat,
+        longitude: params.pickupLng
+      },
+      drop_details: {
+        name: params.dropName,
+        phone: params.dropPhone,
+        address_line_1: params.dropAddress,
+        city: params.dropCity || "Bareilly",
+        state: params.dropState || "Uttar Pradesh",
+        pincode: params.dropPincode,
+        country: "IN",
+        latitude: params.dropLat,
+        longitude: params.dropLng
+      }
+    };
+    if (this.inFlightOrderIds.has(params.orderId)) {
+      return {
+        ok: false,
+        code: "DUPLICATE_BOOKING",
+        message: `A Shadowfax booking request for order ${params.orderId} is already in progress. Please wait.`,
+        retryable: false
+      };
+    }
+    this.inFlightOrderIds.add(params.orderId);
+    let res;
+    try {
+      res = await this.requestJson({
+        method: "POST",
+        path: cfg.paths.createOrder,
+        body: payload,
+        fetchImpl
+      });
+    } finally {
+      this.inFlightOrderIds.delete(params.orderId);
+    }
+    if (!res.ok) return res;
+    const d = res.data;
+    const nested = typeof d.data === "object" && d.data !== null ? d.data : d;
+    const explicitFailure = d.success === false || nested.success === false || /^(?:error|failed|rejected)$/i.test(String(d.status || nested.status || ""));
+    if (explicitFailure) {
+      return {
+        ok: false,
+        code: "PROVIDER_ERROR",
+        message: redactShadowfaxSecrets(
+          String(d.message || nested.message || d.error || "Shadowfax rejected the booking request."),
+          this.getSecrets(cfg)
+        ),
+        retryable: false
+      };
+    }
+    const rawAwb = String(
+      nested.awb_number || nested.awb || d.awb_number || d.awb || nested.sfx_order_id || ""
+    ).trim();
+    const isValidAwb = rawAwb.length >= 3 && !/^(?:null|undefined|n\/a|none|false)$/i.test(rawAwb);
+    if (!isValidAwb) {
+      return {
+        ok: false,
+        code: "PROVIDER_ERROR",
+        message: "Shadowfax did not confirm a valid AWB number. Order was NOT marked as booked.",
+        retryable: false
+      };
+    }
+    const awb = rawAwb;
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const rawCharge = nested.delivery_charge ?? nested.charge ?? d.delivery_charge ?? params.quotedCharge ?? 0;
+    const booking = {
+      id: awb,
+      orderId: params.orderId,
+      shopId: params.shopId,
+      shopName: params.shopName,
+      retailerUid: params.retailerUid,
+      customerUid: params.customerUid,
+      environment: res.env,
+      awbNumber: awb,
+      bookingStatus: normalizeShadowfaxStatus(nested.status || d.status || "requested"),
+      rawStatus: String(nested.status || d.status || "created"),
+      quotedCharge: Math.max(0, Number(rawCharge || 0)),
+      otpEnabled: cfg.otpEnabled,
+      pickupAddress: params.pickupAddress,
+      pickupPincode: params.pickupPincode,
+      dropAddress: params.dropAddress,
+      dropPincode: params.dropPincode,
+      riderName: nested.rider_name ? String(nested.rider_name) : void 0,
+      riderPhone: nested.rider_phone ? String(nested.rider_phone) : void 0,
+      trackingUrl: sanitizeTrackingUrl(nested.tracking_url || d.tracking_url),
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+    this.saveBookingInMemory(booking);
+    const persistedToFirestore = await this.persistBookingIfPossible(params.adminDb || null, booking);
+    return { ok: true, booking, persistedToFirestore };
+  }
+  async trackOrder(params, fetchImpl) {
+    const cached2 = this.bookingsByAwb.get(params.awbNumber) || (params.orderId ? this.bookingsByOrderId.get(params.orderId) : void 0) || null;
+    const cfg = this.getConfig();
+    if (!cfg.paths.trackOrder) {
+      if (cached2) return { ok: true, booking: cached2 };
+      return {
+        ok: false,
+        code: "PATH_NOT_CONFIGURED",
+        message: "SHADOWFAX_TRACK_ORDER_PATH is not configured yet.",
+        retryable: false
+      };
+    }
+    const trackPath = cfg.paths.trackOrder.includes("{awb}") ? cfg.paths.trackOrder.replace("{awb}", encodeURIComponent(params.awbNumber)) : cfg.paths.trackOrder;
+    const res = await this.requestJson({
+      method: "GET",
+      path: trackPath,
+      query: cfg.paths.trackOrder.includes("{awb}") ? void 0 : { awb_number: params.awbNumber, awb: params.awbNumber },
+      overrideEnv: cached2?.environment,
+      fetchImpl
+    });
+    if (!res.ok) {
+      if (cached2) return { ok: true, booking: cached2 };
+      return res;
+    }
+    const d = res.data;
+    const rawStatus = String(d.status || d.current_status || d.sub_status || cached2?.rawStatus || "");
+    const normalized = normalizeShadowfaxStatus(rawStatus);
+    const updated = {
+      id: cached2?.id || params.awbNumber,
+      orderId: cached2?.orderId || params.orderId || String(d.order_id || d.client_order_id || ""),
+      shopId: cached2?.shopId || "",
+      shopName: cached2?.shopName || "",
+      retailerUid: cached2?.retailerUid || "",
+      customerUid: cached2?.customerUid || "",
+      environment: cached2?.environment || res.env,
+      awbNumber: params.awbNumber,
+      bookingStatus: normalized,
+      rawStatus,
+      quotedCharge: cached2?.quotedCharge ?? 0,
+      finalCharge: d.final_charge !== void 0 && Number.isFinite(Number(d.final_charge)) ? Number(d.final_charge) : cached2?.finalCharge,
+      otpEnabled: cached2?.otpEnabled ?? cfg.otpEnabled,
+      pickupAddress: cached2?.pickupAddress || "",
+      dropAddress: cached2?.dropAddress || "",
+      riderName: d.rider_name ? String(d.rider_name) : cached2?.riderName,
+      riderPhone: d.rider_phone ? String(d.rider_phone) : cached2?.riderPhone,
+      liveLat: typeof d.rider_lat === "number" && Number.isFinite(d.rider_lat) ? d.rider_lat : cached2?.liveLat,
+      liveLng: typeof d.rider_lng === "number" && Number.isFinite(d.rider_lng) ? d.rider_lng : cached2?.liveLng,
+      trackingUrl: sanitizeTrackingUrl(d.tracking_url) || cached2?.trackingUrl,
+      lastWebhookAt: cached2?.lastWebhookAt,
+      createdAt: cached2?.createdAt || (/* @__PURE__ */ new Date()).toISOString(),
+      updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    this.saveBookingInMemory(updated);
+    if (updated.orderId && params.adminDb) {
+      await this.persistBookingIfPossible(params.adminDb, updated);
+    }
+    return { ok: true, booking: updated, raw: d };
+  }
+  async cancelBooking(params, fetchImpl) {
+    const cached2 = this.bookingsByAwb.get(params.awbNumber) || this.bookingsByOrderId.get(params.orderId);
+    const target = this.resolveActiveTarget(cached2?.environment);
+    if (!target.ok) return target;
+    const cfg = this.getConfig();
+    if (!cfg.paths.cancelOrder) {
+      return {
+        ok: false,
+        code: "PATH_NOT_CONFIGURED",
+        message: "SHADOWFAX_CANCEL_ORDER_PATH is not configured yet.",
+        retryable: false
+      };
+    }
+    const res = await this.requestJson({
+      method: "POST",
+      path: cfg.paths.cancelOrder,
+      body: {
+        awb_number: params.awbNumber,
+        order_id: params.orderId,
+        reason: (params.reason || "Cancelled by retailer").slice(0, 200)
+      },
+      overrideEnv: cached2?.environment,
+      fetchImpl
+    });
+    if (!res.ok) return res;
+    const updated = {
+      id: cached2?.id || params.awbNumber,
+      orderId: params.orderId,
+      shopId: cached2?.shopId || "",
+      shopName: cached2?.shopName || "",
+      retailerUid: cached2?.retailerUid || "",
+      customerUid: cached2?.customerUid || "",
+      environment: cached2?.environment || res.env,
+      awbNumber: params.awbNumber,
+      bookingStatus: "cancelled",
+      rawStatus: "cancelled",
+      quotedCharge: cached2?.quotedCharge ?? 0,
+      otpEnabled: cached2?.otpEnabled ?? cfg.otpEnabled,
+      pickupAddress: cached2?.pickupAddress || "",
+      dropAddress: cached2?.dropAddress || "",
+      failureReason: params.reason || "Cancelled by retailer",
+      createdAt: cached2?.createdAt || (/* @__PURE__ */ new Date()).toISOString(),
+      updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    this.saveBookingInMemory(updated);
+    await this.persistBookingIfPossible(params.adminDb || null, updated);
+    return { ok: true, booking: updated };
+  }
+  async handleWebhook(params) {
+    const cfg = this.getConfig();
+    if (!cfg.webhookSecret) {
+      return {
+        ok: false,
+        status: 503,
+        error: "SHADOWFAX_WEBHOOK_SECRET is not configured on the backend server."
+      };
+    }
+    const verified = verifyShadowfaxWebhookSecret({
+      configuredSecret: cfg.webhookSecret,
+      rawBody: params.rawBody,
+      headerSecret: params.headerSecret,
+      headerSignature: params.headerSignature
+    });
+    if (!verified) {
+      return { ok: false, status: 401, error: "Invalid webhook signature or secret." };
+    }
+    const b = params.body;
+    const awbNumber = String(b.awb || b.awb_number || "").trim();
+    const orderId = String(b.order_id || b.client_order_id || "").trim();
+    const rawStatus = String(b.status || b.current_status || b.event || "updated").trim();
+    const eventTs = String(b.timestamp || b.event_time || "").trim();
+    const dedupKey = `${awbNumber}|${orderId}|${rawStatus}|${eventTs}`;
+    const normalizedStatus = normalizeShadowfaxStatus(rawStatus);
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    this.runtime.lastWebhookAt = nowIso;
+    if (eventTs && this.processedEventKeys.has(dedupKey)) {
+      return {
+        ok: true,
+        duplicate: true,
+        entry: {
+          id: import_node_crypto.default.randomUUID(),
+          receivedAt: nowIso,
+          awbNumber,
+          orderId,
+          rawStatus,
+          normalizedStatus,
+          verified: true,
+          persistedToFirestore: false,
+          note: "Duplicate event ignored"
+        }
+      };
+    }
+    if (eventTs) {
+      this.processedEventKeys.add(dedupKey);
+      if (this.processedEventKeys.size > MAX_DEDUP_KEYS) {
+        const first = this.processedEventKeys.values().next().value;
+        if (first) this.processedEventKeys.delete(first);
+      }
+    }
+    const existing = (awbNumber ? this.bookingsByAwb.get(awbNumber) : void 0) || (orderId ? this.bookingsByOrderId.get(orderId) : void 0);
+    let persisted = false;
+    if (existing || awbNumber || orderId) {
+      const updated = {
+        id: existing?.id || awbNumber || orderId,
+        orderId: existing?.orderId || orderId,
+        shopId: existing?.shopId || "",
+        shopName: existing?.shopName || "",
+        retailerUid: existing?.retailerUid || "",
+        customerUid: existing?.customerUid || "",
+        environment: existing?.environment || (cfg.activeEnvironment === "production" ? "production" : "staging"),
+        awbNumber: awbNumber || existing?.awbNumber || "",
+        bookingStatus: normalizedStatus,
+        rawStatus,
+        quotedCharge: existing?.quotedCharge ?? 0,
+        finalCharge: existing?.finalCharge,
+        otpEnabled: existing?.otpEnabled ?? cfg.otpEnabled,
+        pickupAddress: existing?.pickupAddress || "",
+        dropAddress: existing?.dropAddress || "",
+        riderName: b.rider_name ? String(b.rider_name) : existing?.riderName,
+        riderPhone: b.rider_phone ? String(b.rider_phone) : existing?.riderPhone,
+        liveLat: typeof b.rider_lat === "number" && Number.isFinite(b.rider_lat) ? b.rider_lat : existing?.liveLat,
+        liveLng: typeof b.rider_lng === "number" && Number.isFinite(b.rider_lng) ? b.rider_lng : existing?.liveLng,
+        trackingUrl: sanitizeTrackingUrl(b.tracking_url) || existing?.trackingUrl,
+        lastWebhookAt: nowIso,
+        failureReason: normalizedStatus === "failed" || normalizedStatus === "ndr" ? String(b.remarks || b.reason || "").slice(0, 200) : existing?.failureReason,
+        createdAt: existing?.createdAt || nowIso,
+        updatedAt: nowIso
+      };
+      this.saveBookingInMemory(updated);
+      persisted = await this.persistBookingIfPossible(params.adminDb || null, updated);
+    }
+    const entry = {
+      id: import_node_crypto.default.randomUUID(),
+      receivedAt: nowIso,
+      awbNumber,
+      orderId,
+      rawStatus,
+      normalizedStatus,
+      verified: true,
+      persistedToFirestore: persisted,
+      note: typeof b.remarks === "string" ? b.remarks.slice(0, 140) : void 0
+    };
+    this.webhookLogs.unshift(entry);
+    if (this.webhookLogs.length > MAX_IN_MEMORY_WEBHOOKS) {
+      this.webhookLogs.length = MAX_IN_MEMORY_WEBHOOKS;
+    }
+    return { ok: true, entry };
+  }
+};
+var defaultShadowfaxClient = new ShadowfaxClient();
+
+// server/shadowfaxRoutes.ts
+var AdminConfigSchema = external_exports.object({
+  activeEnvironment: external_exports.enum(["disabled", "staging", "production"]),
+  bareillyPilotApproved: external_exports.boolean().optional(),
+  confirmProduction: external_exports.boolean().optional()
+});
+var AdminTestConnSchema = external_exports.object({
+  environment: external_exports.enum(["staging", "production"]).optional()
+});
+var ServiceabilitySchema = external_exports.object({
+  pickupPincode: external_exports.string().regex(/^[1-9][0-9]{5}$/, "Valid 6-digit pickup pincode required"),
+  dropPincode: external_exports.string().regex(/^[1-9][0-9]{5}$/, "Valid 6-digit drop pincode required"),
+  pickupLat: external_exports.number().min(-90).max(90).optional(),
+  pickupLng: external_exports.number().min(-180).max(180).optional(),
+  dropLat: external_exports.number().min(-90).max(90).optional(),
+  dropLng: external_exports.number().min(-180).max(180).optional(),
+  environment: external_exports.enum(["staging", "production"]).optional()
+});
+var QuoteSchema = external_exports.object({
+  orderId: external_exports.string().min(2).max(100),
+  retailerUid: external_exports.string().min(1).max(128),
+  pickupAddress: external_exports.string().min(3).max(300),
+  pickupPincode: external_exports.string().max(12).optional().default(""),
+  pickupLat: external_exports.number().min(-90).max(90),
+  pickupLng: external_exports.number().min(-180).max(180),
+  dropAddress: external_exports.string().min(3).max(300),
+  dropPincode: external_exports.string().max(12).optional().default(""),
+  dropLat: external_exports.number().min(-90).max(90),
+  dropLng: external_exports.number().min(-180).max(180),
+  orderAmount: external_exports.number().min(0),
+  paymentMethod: external_exports.enum(["stripe", "cod"])
+});
+var BookSchema = external_exports.object({
+  orderId: external_exports.string().min(2).max(100),
+  shopId: external_exports.string().min(1).max(128),
+  shopName: external_exports.string().min(1).max(120),
+  retailerUid: external_exports.string().min(1).max(128),
+  customerUid: external_exports.string().min(1).max(128),
+  pickupContactName: external_exports.string().min(1).max(100),
+  pickupPhone: external_exports.string().min(6).max(24),
+  pickupAddress: external_exports.string().min(3).max(300),
+  pickupCity: external_exports.string().max(80).optional(),
+  pickupState: external_exports.string().max(80).optional(),
+  pickupPincode: external_exports.string().max(12).optional().default(""),
+  pickupLat: external_exports.number().min(-90).max(90),
+  pickupLng: external_exports.number().min(-180).max(180),
+  dropName: external_exports.string().min(1).max(100),
+  dropPhone: external_exports.string().min(6).max(24),
+  dropAddress: external_exports.string().min(3).max(300),
+  dropCity: external_exports.string().max(80).optional(),
+  dropState: external_exports.string().max(80).optional(),
+  dropPincode: external_exports.string().max(12).optional().default(""),
+  dropLat: external_exports.number().min(-90).max(90),
+  dropLng: external_exports.number().min(-180).max(180),
+  orderAmount: external_exports.number().min(0),
+  paymentMethod: external_exports.enum(["stripe", "cod"]),
+  quotedCharge: external_exports.number().min(0).optional(),
+  items: external_exports.array(
+    external_exports.object({
+      name: external_exports.string().min(1).max(120),
+      quantity: external_exports.number().min(0.01).max(1e4),
+      price: external_exports.number().min(0)
+    })
+  ).min(1).max(30)
+});
+var TrackSchema = external_exports.object({
+  orderId: external_exports.string().min(2).max(100).optional(),
+  awbNumber: external_exports.string().min(2).max(120)
+});
+var CancelSchema = external_exports.object({
+  orderId: external_exports.string().min(2).max(100),
+  awbNumber: external_exports.string().min(2).max(120),
+  reason: external_exports.string().max(200).optional()
+});
+function isCallerAdmin(req, adminEmail) {
+  return Boolean(req.email) && req.email.trim().toLowerCase() === adminEmail.trim().toLowerCase() && req.emailVerified === true;
+}
+function deriveWebhookUrl(req) {
+  const configuredAppUrl = (process.env.APP_URL || "").trim().replace(/\/+$/, "");
+  if (configuredAppUrl.startsWith("https://")) {
+    return `${configuredAppUrl}/api/shadowfax/webhook`;
+  }
+  const fwdProto = String(req.headers["x-forwarded-proto"] || req.protocol || "https").split(",")[0].trim();
+  const fwdHost = String(req.headers["x-forwarded-host"] || req.headers.host || "").split(",")[0].trim();
+  if (fwdHost) {
+    return `${fwdProto}://${fwdHost}/api/shadowfax/webhook`;
+  }
+  return "/api/shadowfax/webhook";
+}
+function registerShadowfaxRoutes(app, deps) {
+  const client = deps.client || defaultShadowfaxClient;
+  app.get("/api/shadowfax/public-status", deps.requireFirebaseAuth, (_req, res) => {
+    const cfg = client.getConfig();
+    res.setHeader("Cache-Control", "no-store");
+    res.json({
+      enabled: cfg.activeEnvironment !== "disabled",
+      environment: cfg.activeEnvironment,
+      otpEnabled: cfg.otpEnabled,
+      bareillyPilotApproved: cfg.bareillyPilotApproved,
+      tokenReady: cfg.activeEnvironment === "production" ? Boolean(cfg.prodToken) : cfg.activeEnvironment === "staging" ? Boolean(cfg.stagingToken) : false,
+      quotePathReady: Boolean(cfg.paths.quote || cfg.paths.serviceability),
+      createPathReady: Boolean(cfg.paths.createOrder)
+    });
+  });
+  app.get(
+    "/api/admin/shadowfax/status",
+    deps.requireFirebaseAuth,
+    deps.requireAdminAuth,
+    (req, res) => {
+      res.setHeader("Cache-Control", "no-store");
+      res.json(client.getStatusOverview(deriveWebhookUrl(req), Boolean(deps.getAdminDb())));
+    }
+  );
+  app.post(
+    "/api/admin/shadowfax/config",
+    deps.requireFirebaseAuth,
+    deps.requireAdminAuth,
+    async (req, res) => {
+      const parsed = AdminConfigSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: "Invalid Shadowfax config payload.", details: parsed.error.flatten() });
+        return;
+      }
+      const updated = client.updateRuntimeConfig(parsed.data);
+      if (!updated.ok) {
+        res.status(400).json({ ok: false, error: updated.error });
+        return;
+      }
+      const adminDb = deps.getAdminDb();
+      if (adminDb) {
+        try {
+          await adminDb.collection("integrationConfig").doc("shadowfax").set(
+            {
+              activeEnvironment: updated.state.activeEnvironment,
+              bareillyPilotApproved: updated.state.bareillyPilotApproved,
+              updatedByUid: req.uid || "",
+              updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+            },
+            { merge: true }
+          );
+        } catch (err) {
+          console.error("[Shadowfax Config Persist Warning]", err instanceof Error ? err.message : String(err));
+        }
+      }
+      res.json({
+        ok: true,
+        status: client.getStatusOverview(deriveWebhookUrl(req), Boolean(adminDb))
+      });
+    }
+  );
+  app.post(
+    "/api/admin/shadowfax/test-connection",
+    deps.requireFirebaseAuth,
+    deps.requireAdminAuth,
+    async (req, res) => {
+      const parsed = AdminTestConnSchema.safeParse(req.body || {});
+      if (!parsed.success) {
+        res.status(400).json({ error: "Invalid test-connection payload." });
+        return;
+      }
+      const result = await client.testConnection(parsed.data.environment);
+      res.status(result.ok ? 200 : 502).json(result);
+    }
+  );
+  app.post(
+    "/api/admin/shadowfax/check-serviceability",
+    deps.requireFirebaseAuth,
+    deps.requireAdminAuth,
+    async (req, res) => {
+      const parsed = ServiceabilitySchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: "Invalid serviceability payload.", details: parsed.error.flatten() });
+        return;
+      }
+      const result = await client.checkServiceability({
+        pickupPincode: parsed.data.pickupPincode,
+        dropPincode: parsed.data.dropPincode,
+        pickupLat: parsed.data.pickupLat,
+        pickupLng: parsed.data.pickupLng,
+        dropLat: parsed.data.dropLat,
+        dropLng: parsed.data.dropLng,
+        overrideEnv: parsed.data.environment
+      });
+      res.status(result.ok ? 200 : result.code === "PATH_NOT_CONFIGURED" || result.code === "TOKEN_NOT_CONFIGURED" || result.code === "SHADOWFAX_DISABLED" ? 400 : 502).json(result);
+    }
+  );
+  app.get(
+    "/api/admin/shadowfax/bookings",
+    deps.requireFirebaseAuth,
+    deps.requireAdminAuth,
+    async (_req, res) => {
+      const adminDb = deps.getAdminDb();
+      const merged = /* @__PURE__ */ new Map();
+      for (const b of client.listBookings()) {
+        merged.set(b.awbNumber || b.orderId, b);
+      }
+      if (adminDb) {
+        try {
+          const snap = await adminDb.collection("shadowfaxBookings").limit(100).get();
+          for (const d of snap.docs) {
+            merged.set(d.id, d.data());
+          }
+        } catch (err) {
+          console.error("[Shadowfax Bookings Read Warning]", err instanceof Error ? err.message : String(err));
+        }
+      }
+      res.setHeader("Cache-Control", "no-store");
+      res.json({ ok: true, bookings: Array.from(merged.values()) });
+    }
+  );
+  app.post(
+    "/api/shadowfax/quote",
+    deps.requireFirebaseAuth,
+    async (req, res) => {
+      const parsed = QuoteSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ ok: false, code: "INVALID_INPUT", message: "Invalid delivery quote payload." });
+        return;
+      }
+      const isAdmin = isCallerAdmin(req, deps.adminEmail);
+      if (!isAdmin && req.uid !== parsed.data.retailerUid) {
+        res.status(403).json({ ok: false, code: "AUTH_FAILED", message: "Only the order retailer or Admin can request a delivery quote." });
+        return;
+      }
+      const adminDb = deps.getAdminDb();
+      if (adminDb && !isAdmin) {
+        try {
+          const snap = await adminDb.collection("orders").doc(parsed.data.orderId).get();
+          if (snap.exists && snap.data()?.retailerUid !== req.uid) {
+            res.status(403).json({ ok: false, code: "AUTH_FAILED", message: "Order ownership mismatch." });
+            return;
+          }
+        } catch {
+        }
+      }
+      const pickupPincode = parsed.data.pickupPincode.trim() || extractPincodeFromAddress(parsed.data.pickupAddress);
+      const dropPincode = parsed.data.dropPincode.trim() || extractPincodeFromAddress(parsed.data.dropAddress);
+      if (!/^[1-9][0-9]{5}$/.test(pickupPincode) || !/^[1-9][0-9]{5}$/.test(dropPincode)) {
+        res.status(400).json({
+          ok: false,
+          code: "INVALID_INPUT",
+          message: "Valid 6-digit pickup and drop pin codes are required to check Shadowfax serviceability."
+        });
+        return;
+      }
+      const result = await client.getQuote({
+        pickupPincode,
+        dropPincode,
+        pickupLat: parsed.data.pickupLat,
+        pickupLng: parsed.data.pickupLng,
+        dropLat: parsed.data.dropLat,
+        dropLng: parsed.data.dropLng,
+        orderAmount: parsed.data.orderAmount,
+        paymentMode: parsed.data.paymentMethod === "stripe" ? "PREPAID" : "COD"
+      });
+      res.status(result.ok ? 200 : 400).json(result);
+    }
+  );
+  app.post(
+    "/api/shadowfax/book",
+    deps.requireFirebaseAuth,
+    async (req, res) => {
+      const parsed = BookSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ ok: false, code: "INVALID_INPUT", message: "Invalid Shadowfax booking payload." });
+        return;
+      }
+      const isAdmin = isCallerAdmin(req, deps.adminEmail);
+      if (!isAdmin && req.uid !== parsed.data.retailerUid) {
+        res.status(403).json({ ok: false, code: "AUTH_FAILED", message: "Only the order retailer or Admin can book Shadowfax delivery." });
+        return;
+      }
+      const adminDb = deps.getAdminDb();
+      if (adminDb && !isAdmin) {
+        try {
+          const snap = await adminDb.collection("orders").doc(parsed.data.orderId).get();
+          if (snap.exists && snap.data()?.retailerUid !== req.uid) {
+            res.status(403).json({ ok: false, code: "AUTH_FAILED", message: "Order ownership mismatch." });
+            return;
+          }
+        } catch {
+        }
+      }
+      const pickupPincode = parsed.data.pickupPincode.trim() || extractPincodeFromAddress(parsed.data.pickupAddress);
+      const dropPincode = parsed.data.dropPincode.trim() || extractPincodeFromAddress(parsed.data.dropAddress);
+      if (!/^[1-9][0-9]{5}$/.test(pickupPincode) || !/^[1-9][0-9]{5}$/.test(dropPincode)) {
+        res.status(400).json({
+          ok: false,
+          code: "INVALID_INPUT",
+          message: "Valid 6-digit pickup and drop pin codes are required before creating a booking."
+        });
+        return;
+      }
+      const result = await client.createBooking({
+        orderId: parsed.data.orderId,
+        shopId: parsed.data.shopId,
+        shopName: parsed.data.shopName,
+        retailerUid: parsed.data.retailerUid,
+        customerUid: parsed.data.customerUid,
+        pickupContactName: parsed.data.pickupContactName,
+        pickupPhone: parsed.data.pickupPhone,
+        pickupAddress: parsed.data.pickupAddress,
+        pickupCity: parsed.data.pickupCity,
+        pickupState: parsed.data.pickupState,
+        pickupPincode,
+        pickupLat: parsed.data.pickupLat,
+        pickupLng: parsed.data.pickupLng,
+        dropName: parsed.data.dropName,
+        dropPhone: parsed.data.dropPhone,
+        dropAddress: parsed.data.dropAddress,
+        dropCity: parsed.data.dropCity,
+        dropState: parsed.data.dropState,
+        dropPincode,
+        dropLat: parsed.data.dropLat,
+        dropLng: parsed.data.dropLng,
+        orderAmount: parsed.data.orderAmount,
+        paymentMode: parsed.data.paymentMethod === "stripe" ? "PREPAID" : "COD",
+        items: parsed.data.items,
+        quotedCharge: parsed.data.quotedCharge,
+        adminDb
+      });
+      res.status(result.ok ? 200 : result.code === "DUPLICATE_BOOKING" ? 409 : 400).json(result);
+    }
+  );
+  app.post(
+    "/api/shadowfax/track",
+    deps.requireFirebaseAuth,
+    async (req, res) => {
+      const parsed = TrackSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ ok: false, code: "INVALID_INPUT", message: "Valid AWB number required." });
+        return;
+      }
+      const isAdmin = isCallerAdmin(req, deps.adminEmail);
+      const cached2 = client.getBookingByAwb(parsed.data.awbNumber) || (parsed.data.orderId ? client.getBookingByOrderId(parsed.data.orderId) : null);
+      if (!isAdmin && cached2 && cached2.retailerUid && cached2.customerUid && req.uid !== cached2.retailerUid && req.uid !== cached2.customerUid) {
+        res.status(403).json({ ok: false, code: "AUTH_FAILED", message: "Not authorized to track this shipment." });
+        return;
+      }
+      const result = await client.trackOrder({
+        awbNumber: parsed.data.awbNumber,
+        orderId: parsed.data.orderId,
+        adminDb: deps.getAdminDb()
+      });
+      res.status(result.ok ? 200 : 400).json(result);
+    }
+  );
+  app.post(
+    "/api/shadowfax/cancel",
+    deps.requireFirebaseAuth,
+    async (req, res) => {
+      const parsed = CancelSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ ok: false, code: "INVALID_INPUT", message: "Invalid cancellation payload." });
+        return;
+      }
+      const isAdmin = isCallerAdmin(req, deps.adminEmail);
+      const cached2 = client.getBookingByAwb(parsed.data.awbNumber) || client.getBookingByOrderId(parsed.data.orderId);
+      if (!isAdmin && cached2 && cached2.retailerUid && req.uid !== cached2.retailerUid) {
+        res.status(403).json({ ok: false, code: "AUTH_FAILED", message: "Only the order retailer or Admin can cancel this booking." });
+        return;
+      }
+      const result = await client.cancelBooking({
+        awbNumber: parsed.data.awbNumber,
+        orderId: parsed.data.orderId,
+        reason: parsed.data.reason,
+        adminDb: deps.getAdminDb()
+      });
+      res.status(result.ok ? 200 : 400).json(result);
+    }
+  );
+  app.post("/api/shadowfax/webhook", async (req, res) => {
+    const rawBody = JSON.stringify(req.body || {});
+    const headerSecret = String(
+      req.headers["x-shadowfax-secret"] || req.headers["x-webhook-secret"] || req.headers["x-sfx-secret"] || ""
+    );
+    const headerSignature = String(
+      req.headers["x-shadowfax-signature"] || req.headers["x-sfx-signature"] || req.headers["x-hub-signature-256"] || ""
+    );
+    const result = await client.handleWebhook({
+      body: req.body && typeof req.body === "object" ? req.body : {},
+      rawBody,
+      headerSecret: headerSecret || void 0,
+      headerSignature: headerSignature || void 0,
+      adminDb: deps.getAdminDb()
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ ok: false, error: result.error });
+      return;
+    }
+    res.status(200).json({ ok: true, duplicate: Boolean(result.duplicate), status: result.entry.normalizedStatus });
+  });
 }
 
 // src/utils/universalProductCategory.ts
@@ -222332,7 +223771,7 @@ var AdminFinancialReportSchema = external_exports.object({
     })
   ).max(1e3).optional().default([])
 });
-var QuoteSchema = external_exports.object({
+var QuoteSchema2 = external_exports.object({
   shopLat: external_exports.number().min(-90).max(90),
   shopLng: external_exports.number().min(-180).max(180),
   customerLat: external_exports.number().min(-90).max(90),
@@ -225871,7 +227310,7 @@ ${linkContext.summaryText}
     });
   }));
   app.post("/api/orders/quote", requireFirebaseAuth, asyncHandler(async (req, res) => {
-    const parsed = QuoteSchema.safeParse(req.body);
+    const parsed = QuoteSchema2.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: "Invalid order quote payload", details: parsed.error.flatten() });
       return;
@@ -226074,6 +227513,12 @@ ${linkContext.summaryText}
       });
     }
   }));
+  registerShadowfaxRoutes(app, {
+    requireFirebaseAuth,
+    requireAdminAuth,
+    getAdminDb: () => getFirebaseAdminFirestore(),
+    adminEmail: ADMIN_EMAIL
+  });
   app.use("/api", (req, res) => {
     res.status(404).json({
       error: `API route not found: ${req.method} ${req.originalUrl}`,

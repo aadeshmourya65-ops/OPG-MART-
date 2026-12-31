@@ -26,6 +26,7 @@ export interface ShadowfaxQuoteResult {
   quotedCharge?: number;
   otpEnabled?: boolean;
   code?: string;
+  endpoint?: string;
   message: string;
 }
 
@@ -34,6 +35,7 @@ export interface ShadowfaxBookResult {
   booking?: ShadowfaxBookingRecord;
   persistedToFirestore?: boolean;
   code?: string;
+  endpoint?: string;
   message?: string;
   retryable?: boolean;
 }

@@ -21,6 +21,7 @@ export interface ShadowfaxErrorPayload {
     | 'TOKEN_NOT_CONFIGURED'
     | 'PATH_NOT_CONFIGURED'
     | 'INVALID_BASE_URL'
+    | 'ENDPOINT_NOT_FOUND'
     | 'UNSERVICEABLE'
     | 'NO_RIDERS_AVAILABLE'
     | 'AUTH_FAILED'
@@ -31,6 +32,7 @@ export interface ShadowfaxErrorPayload {
   message: string;
   retryable: boolean;
   upstreamStatus?: number;
+  endpoint?: string;
 }
 
 export interface ShadowfaxBookingStoreRecord {
@@ -103,8 +105,8 @@ export interface ShadowfaxConfigSnapshot {
   };
 }
 
-const DEFAULT_STAGING_HOST = 'https://dale.staging.shadowfax.in';
-const DEFAULT_PROD_HOST = 'https://dale.shadowfax.in';
+export const DEFAULT_STAGING_HOST = 'https://dale.staging.shadowfax.in/api';
+export const DEFAULT_PROD_HOST = 'https://dale.shadowfax.in/api';
 const MAX_IN_MEMORY_BOOKINGS = 250;
 const MAX_IN_MEMORY_WEBHOOKS = 80;
 const MAX_DEDUP_KEYS = 500;
@@ -150,7 +152,46 @@ export function validateShadowfaxBaseUrl(rawUrl: string, fallback: string): { ok
       error: `Blocked non-Shadowfax host (${host}). Only official *.shadowfax.in hosts are permitted.`,
     };
   }
-  return { ok: true, url: `${parsed.protocol}//${parsed.host}${parsed.pathname.replace(/\/+$/, '')}` };
+  let normalizedPath = parsed.pathname.replace(/\/+$/, '');
+  // Official Forward Logistics base URLs live under /api on dale[.staging].shadowfax.in
+  if (!normalizedPath && (host === 'dale.staging.shadowfax.in' || host === 'dale.shadowfax.in')) {
+    normalizedPath = '/api';
+  }
+  return { ok: true, url: `${parsed.protocol}//${parsed.host}${normalizedPath}` };
+}
+
+/**
+ * Joins a validated Shadowfax base URL with a relative route path while preventing
+ * accidental /api/api duplication (a common cause of HTTP 404 responses).
+ */
+export function joinShadowfaxUrl(baseUrl: string, routePath: string): string {
+  const cleanBase = baseUrl.replace(/\/+$/, '');
+  let cleanPath = routePath.startsWith('/') ? routePath : `/${routePath}`;
+  if (cleanBase.toLowerCase().endsWith('/api') && /^\/api(?=\/|$)/i.test(cleanPath)) {
+    cleanPath = cleanPath.replace(/^\/api/i, '') || '/';
+  }
+  return `${cleanBase}${cleanPath}`;
+}
+
+export function isHtmlResponse(contentType: string | null | undefined, bodyText: string): boolean {
+  const ct = String(contentType || '').toLowerCase();
+  if (ct.includes('text/html') || ct.includes('application/xhtml')) return true;
+  const head = String(bodyText || '').trimStart().slice(0, 120).toLowerCase();
+  return (
+    head.startsWith('<!doctype html') ||
+    head.startsWith('<html') ||
+    head.startsWith('<head') ||
+    head.startsWith('<body') ||
+    /^<\?xml[\s\S]{0,80}<html/i.test(head)
+  );
+}
+
+function summarizeHtmlDiagnostic(bodyText: string, secrets: string[]): string {
+  const titleMatch = String(bodyText || '').match(/<title[^>]*>([\s\S]{1,120}?)<\/title>/i);
+  const rawSummary = titleMatch
+    ? titleMatch[1].replace(/\s+/g, ' ').trim()
+    : 'HTML error page returned';
+  return redactShadowfaxSecrets(rawSummary.slice(0, 100), secrets);
 }
 
 export function sanitizeTrackingUrl(raw: unknown): string | undefined {
@@ -250,11 +291,29 @@ export function verifyShadowfaxWebhookSecret(params: {
 export function mapShadowfaxError(
   status: number,
   bodyText: string,
-  secrets: string[]
+  secrets: string[],
+  options?: { contentType?: string | null; endpoint?: string }
 ): ShadowfaxErrorPayload {
+  const isHtml = isHtmlResponse(options?.contentType, bodyText);
+  const endpoint = options?.endpoint;
+  const endpointHint = endpoint ? ` (${endpoint})` : '';
   const lower = (bodyText || '').toLowerCase();
-  const safeSnippet = redactShadowfaxSecrets(bodyText.slice(0, 220), secrets);
+  const safeSnippet = isHtml
+    ? summarizeHtmlDiagnostic(bodyText, secrets)
+    : redactShadowfaxSecrets(String(bodyText || '').replace(/\s+/g, ' ').trim().slice(0, 180), secrets);
 
+  if (status === 404) {
+    return {
+      ok: false,
+      code: 'ENDPOINT_NOT_FOUND',
+      message: isHtml
+        ? `Shadowfax returned HTTP 404 HTML${endpointHint}. Verify the base URL uses /api and the endpoint path matches your Shadowfax Forward Logistics API documentation.`
+        : `Shadowfax endpoint not found (HTTP 404)${endpointHint}.${safeSnippet ? ` ${safeSnippet}` : ''} Verify the endpoint path in your Shadowfax API docs.`,
+      retryable: false,
+      upstreamStatus: 404,
+      endpoint,
+    };
+  }
   if (status === 401 || status === 403) {
     return {
       ok: false,
@@ -262,13 +321,15 @@ export function mapShadowfaxError(
       message: 'Shadowfax rejected the API token or access is not yet approved for this environment.',
       retryable: false,
       upstreamStatus: status,
+      endpoint,
     };
   }
   if (
-    lower.includes('not serviceable') ||
-    lower.includes('unserviceable') ||
-    lower.includes('pincode not covered') ||
-    lower.includes('area not covered')
+    !isHtml &&
+    (lower.includes('not serviceable') ||
+      lower.includes('unserviceable') ||
+      lower.includes('pincode not covered') ||
+      lower.includes('area not covered'))
   ) {
     return {
       ok: false,
@@ -276,14 +337,16 @@ export function mapShadowfaxError(
       message: 'This pickup/drop location is currently not serviceable by Shadowfax. Please use Self Delivery.',
       retryable: false,
       upstreamStatus: status,
+      endpoint,
     };
   }
   if (
-    lower.includes('no rider') ||
-    lower.includes('rider unavailable') ||
-    lower.includes('no fleet') ||
-    lower.includes('capacity') ||
-    lower.includes('no delivery partner')
+    !isHtml &&
+    (lower.includes('no rider') ||
+      lower.includes('rider unavailable') ||
+      lower.includes('no fleet') ||
+      lower.includes('capacity') ||
+      lower.includes('no delivery partner'))
   ) {
     return {
       ok: false,
@@ -291,25 +354,30 @@ export function mapShadowfaxError(
       message: 'No Shadowfax riders are available nearby right now. Please retry shortly or switch to Self Delivery.',
       retryable: true,
       upstreamStatus: status,
+      endpoint,
     };
   }
-  if (status === 409 || lower.includes('already exists') || lower.includes('duplicate')) {
+  if (status === 409 || (!isHtml && (lower.includes('already exists') || lower.includes('duplicate')))) {
     return {
       ok: false,
       code: 'DUPLICATE_BOOKING',
       message: 'A Shadowfax delivery booking already exists for this order.',
       retryable: false,
       upstreamStatus: status,
+      endpoint,
     };
   }
   return {
     ok: false,
     code: 'PROVIDER_ERROR',
-    message: safeSnippet
-      ? `Shadowfax API error (${status}): ${safeSnippet}`
-      : `Shadowfax API returned HTTP ${status}.`,
+    message: isHtml
+      ? `Shadowfax returned an unexpected HTML response (HTTP ${status})${endpointHint} — ${safeSnippet}.`
+      : safeSnippet
+        ? `Shadowfax API error (${status})${endpointHint}: ${safeSnippet}`
+        : `Shadowfax API returned HTTP ${status}${endpointHint}.`,
     retryable: status >= 500 || status === 429,
     upstreamStatus: status,
+    endpoint,
   };
 }
 
@@ -324,19 +392,33 @@ export class ShadowfaxClient {
   private bookingsByAwb = new Map<string, ShadowfaxBookingStoreRecord>();
   private webhookLogs: ShadowfaxWebhookLog[] = [];
   private processedEventKeys = new Set<string>();
+  private inFlightOrderIds = new Set<string>();
   private envSource: NodeJS.ProcessEnv;
 
   constructor(envSource: NodeJS.ProcessEnv = process.env) {
     this.envSource = envSource;
-    const defaultEnv = parseEnvMode(envSource.SHADOWFAX_DEFAULT_ENV);
+    const requestedDefault = parseEnvMode(envSource.SHADOWFAX_DEFAULT_ENV);
     this.runtime = {
-      activeEnvironment: defaultEnv,
+      activeEnvironment: 'disabled',
       bareillyPilotApproved: false,
       lastConnectionCheckAt: null,
       lastConnectionOk: null,
       lastConnectionMessage: null,
       lastWebhookAt: null,
     };
+    if (requestedDefault === 'production') {
+      const readiness = this.getProductionReadiness();
+      if (readiness.ready) {
+        this.runtime.activeEnvironment = 'production';
+      } else {
+        // Never auto-activate Production without valid, separate credentials and paths
+        this.runtime.activeEnvironment = 'disabled';
+        this.runtime.lastConnectionOk = false;
+        this.runtime.lastConnectionMessage = `Production auto-activation blocked: ${readiness.blockers.join(' ')}`;
+      }
+    } else if (requestedDefault === 'staging') {
+      this.runtime.activeEnvironment = 'staging';
+    }
   }
 
   getConfig(): ShadowfaxConfigSnapshot {
@@ -417,23 +499,56 @@ export class ShadowfaxClient {
     };
   }
 
+  getProductionReadiness() {
+    const cfg = this.getConfig();
+    const blockers: string[] = [];
+    const prodBaseValid = validateShadowfaxBaseUrl(cfg.prodBaseUrl, DEFAULT_PROD_HOST);
+    if (!prodBaseValid.ok) {
+      blockers.push(`Invalid Production base URL: ${prodBaseValid.error}`);
+    }
+    if (!cfg.prodToken) {
+      blockers.push('SHADOWFAX_PROD_API_TOKEN is missing on the backend server.');
+    }
+    const credentialsSeparated =
+      !cfg.prodToken || !cfg.stagingToken || cfg.prodToken !== cfg.stagingToken;
+    if (!credentialsSeparated) {
+      blockers.push(
+        'SHADOWFAX_PROD_API_TOKEN matches SHADOWFAX_STAGING_API_TOKEN. Use separate Staging and Production credentials.'
+      );
+    }
+    const missingPaths: string[] = [];
+    if (!cfg.paths.serviceability) missingPaths.push('SHADOWFAX_SERVICEABILITY_PATH');
+    if (!cfg.paths.createOrder) missingPaths.push('SHADOWFAX_CREATE_ORDER_PATH');
+    const requiredPathsReady = missingPaths.length === 0;
+    if (!requiredPathsReady) {
+      blockers.push(`Missing required endpoint path(s): ${missingPaths.join(', ')}.`);
+    }
+    return {
+      ready: blockers.length === 0,
+      prodBaseUrlValid: prodBaseValid.ok,
+      credentialsSeparated,
+      requiredPathsReady,
+      blockers,
+    };
+  }
+
   updateRuntimeConfig(params: {
     activeEnvironment: ShadowfaxEnvMode;
     bareillyPilotApproved?: boolean;
     confirmProduction?: boolean;
   }): { ok: true; state: ShadowfaxRuntimeState } | { ok: false; error: string } {
-    const cfg = this.getConfig();
     if (params.activeEnvironment === 'production') {
-      if (!cfg.prodToken) {
-        return {
-          ok: false,
-          error: 'Cannot enable Production until SHADOWFAX_PROD_API_TOKEN is configured on the backend server.',
-        };
-      }
+      const readiness = this.getProductionReadiness();
+      const blockers = [...readiness.blockers];
       if (!params.confirmProduction) {
+        blockers.push(
+          'Check the Production & Bareilly approval confirmation box before activating Live mode.'
+        );
+      }
+      if (blockers.length > 0) {
         return {
           ok: false,
-          error: 'Explicit confirmation is required before switching Shadowfax to Production mode.',
+          error: `Cannot activate Production (Live Riders): ${blockers.join(' ')}`,
         };
       }
     }
@@ -446,12 +561,14 @@ export class ShadowfaxClient {
 
   getStatusOverview(webhookUrl: string, adminDbPersistent: boolean) {
     const cfg = this.getConfig();
+    const prodBase = validateShadowfaxBaseUrl(cfg.prodBaseUrl, DEFAULT_PROD_HOST);
+    const stageBase = validateShadowfaxBaseUrl(cfg.stagingBaseUrl, DEFAULT_STAGING_HOST);
     return {
       activeEnvironment: cfg.activeEnvironment,
       defaultEnvironment: cfg.defaultEnvironment,
       bareillyPilotApproved: cfg.bareillyPilotApproved,
-      stagingHost: cfg.stagingBaseUrl,
-      productionHost: cfg.prodBaseUrl,
+      stagingHost: stageBase.ok ? stageBase.url : cfg.stagingBaseUrl,
+      productionHost: prodBase.ok ? prodBase.url : cfg.prodBaseUrl,
       stagingTokenConfigured: Boolean(cfg.stagingToken),
       productionTokenConfigured: Boolean(cfg.prodToken),
       webhookSecretConfigured: Boolean(cfg.webhookSecret),
@@ -464,6 +581,7 @@ export class ShadowfaxClient {
         trackOrder: Boolean(cfg.paths.trackOrder),
         cancelOrder: Boolean(cfg.paths.cancelOrder),
       },
+      productionReadiness: this.getProductionReadiness(),
       adminDbPersistent,
       lastConnectionCheckAt: this.runtime.lastConnectionCheckAt,
       lastConnectionOk: this.runtime.lastConnectionOk,
@@ -551,41 +669,98 @@ export class ShadowfaxClient {
     const target = this.resolveActiveTarget(params.overrideEnv);
     if (!target.ok) return target;
 
-    const url = new URL(`${target.baseUrl}${params.path}`);
+    const url = new URL(joinShadowfaxUrl(target.baseUrl, params.path));
     if (params.query) {
       for (const [k, v] of Object.entries(params.query)) {
         if (v !== undefined && v !== '') url.searchParams.set(k, v);
       }
     }
+    const safeEndpoint = `${params.method} ${url.pathname}`;
+    const secrets = this.getSecrets(cfg);
 
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), SHADOWFAX_FETCH_TIMEOUT_MS);
     const fetcher = params.fetchImpl || fetch;
 
     try {
+      const authHeaderValue =
+        target.authHeaderPrefix.toUpperCase() === 'RAW'
+          ? target.token
+          : `${target.authHeaderPrefix} ${target.token}`;
       const resp = await fetcher(url.toString(), {
         method: params.method,
         headers: {
-          Authorization: `${target.authHeaderPrefix} ${target.token}`,
+          Authorization: authHeaderValue,
           'Content-Type': 'application/json',
           Accept: 'application/json',
         },
         body: params.body ? JSON.stringify(params.body) : undefined,
         signal: controller.signal,
       });
+      const contentType = resp.headers?.get?.('content-type') || '';
       const text = await resp.text();
+      const htmlBody = isHtmlResponse(contentType, text);
+
       if (!resp.ok) {
-        return mapShadowfaxError(resp.status, text, this.getSecrets(cfg));
+        console.warn('[Shadowfax API]', {
+          env: target.env,
+          endpoint: safeEndpoint,
+          status: resp.status,
+          contentType: contentType.split(';')[0] || 'unknown',
+          diagnostic: htmlBody
+            ? summarizeHtmlDiagnostic(text, secrets)
+            : redactShadowfaxSecrets(text.replace(/\s+/g, ' ').slice(0, 120), secrets),
+        });
+        return mapShadowfaxError(resp.status, text, secrets, {
+          contentType,
+          endpoint: safeEndpoint,
+        });
       }
-      let parsed: Record<string, unknown> = {};
-      if (text) {
-        try {
-          parsed = JSON.parse(text) as Record<string, unknown>;
-        } catch {
-          parsed = { raw: redactShadowfaxSecrets(text.slice(0, 300), this.getSecrets(cfg)) };
+
+      if (htmlBody) {
+        console.warn('[Shadowfax API]', {
+          env: target.env,
+          endpoint: safeEndpoint,
+          status: resp.status,
+          contentType: contentType.split(';')[0] || 'text/html',
+          diagnostic: summarizeHtmlDiagnostic(text, secrets),
+        });
+        return {
+          ok: false,
+          code: 'PROVIDER_ERROR',
+          message: `Shadowfax returned HTML instead of JSON (${safeEndpoint}) — verify the endpoint path and API token.`,
+          retryable: false,
+          upstreamStatus: resp.status,
+          endpoint: safeEndpoint,
+        };
+      }
+
+      const trimmed = text.trim();
+      if (!trimmed) {
+        return { ok: true, env: target.env, data: {} };
+      }
+      try {
+        const parsed = JSON.parse(trimmed) as unknown;
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          return { ok: true, env: target.env, data: { value: parsed } };
         }
+        return { ok: true, env: target.env, data: parsed as Record<string, unknown> };
+      } catch {
+        console.warn('[Shadowfax API]', {
+          env: target.env,
+          endpoint: safeEndpoint,
+          status: resp.status,
+          diagnostic: 'Invalid JSON response body',
+        });
+        return {
+          ok: false,
+          code: 'PROVIDER_ERROR',
+          message: `Shadowfax returned an invalid JSON response (${safeEndpoint}).`,
+          retryable: false,
+          upstreamStatus: resp.status,
+          endpoint: safeEndpoint,
+        };
       }
-      return { ok: true, env: target.env, data: parsed };
     } catch (err) {
       const isAbort = err instanceof Error && err.name === 'AbortError';
       return {
@@ -595,9 +770,10 @@ export class ShadowfaxClient {
           ? 'Shadowfax API request timed out. Please retry or use Self Delivery.'
           : redactShadowfaxSecrets(
               err instanceof Error ? err.message : 'Unable to reach Shadowfax API.',
-              this.getSecrets(cfg)
+              secrets
             ),
         retryable: true,
+        endpoint: safeEndpoint,
       };
     } finally {
       clearTimeout(timeout);
@@ -899,19 +1075,49 @@ export class ShadowfaxClient {
       },
     };
 
-    const res = await this.requestJson({
-      method: 'POST',
-      path: cfg.paths.createOrder,
-      body: payload,
-      fetchImpl,
-    });
+    if (this.inFlightOrderIds.has(params.orderId)) {
+      return {
+        ok: false,
+        code: 'DUPLICATE_BOOKING',
+        message: `A Shadowfax booking request for order ${params.orderId} is already in progress. Please wait.`,
+        retryable: false,
+      };
+    }
+    this.inFlightOrderIds.add(params.orderId);
+    let res: { ok: true; env: ShadowfaxLiveEnv; data: Record<string, unknown> } | ShadowfaxErrorPayload;
+    try {
+      res = await this.requestJson({
+        method: 'POST',
+        path: cfg.paths.createOrder,
+        body: payload,
+        fetchImpl,
+      });
+    } finally {
+      this.inFlightOrderIds.delete(params.orderId);
+    }
     if (!res.ok) return res;
 
     const d = res.data;
     const nested = (typeof d.data === 'object' && d.data !== null
       ? (d.data as Record<string, unknown>)
       : d) as Record<string, unknown>;
-    const awb = String(
+    const explicitFailure =
+      d.success === false ||
+      nested.success === false ||
+      /^(?:error|failed|rejected)$/i.test(String(d.status || nested.status || ''));
+    if (explicitFailure) {
+      return {
+        ok: false,
+        code: 'PROVIDER_ERROR',
+        message: redactShadowfaxSecrets(
+          String(d.message || nested.message || d.error || 'Shadowfax rejected the booking request.'),
+          this.getSecrets(cfg)
+        ),
+        retryable: false,
+      };
+    }
+
+    const rawAwb = String(
       nested.awb_number ||
         nested.awb ||
         d.awb_number ||
@@ -919,14 +1125,17 @@ export class ShadowfaxClient {
         nested.sfx_order_id ||
         ''
     ).trim();
-    if (!awb) {
+    const isValidAwb =
+      rawAwb.length >= 3 && !/^(?:null|undefined|n\/a|none|false)$/i.test(rawAwb);
+    if (!isValidAwb) {
       return {
         ok: false,
         code: 'PROVIDER_ERROR',
-        message: 'Shadowfax did not return an AWB number. Please verify the response format against your SFX 360 API docs.',
+        message: 'Shadowfax did not confirm a valid AWB number. Order was NOT marked as booked.',
         retryable: false,
       };
     }
+    const awb = rawAwb;
 
     const nowIso = new Date().toISOString();
     const rawCharge =

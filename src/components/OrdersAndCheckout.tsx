@@ -48,7 +48,7 @@ import {
 } from '../utils/formDraftStorage';
 import { ShopFrontArtwork } from './Illustrations';
 import { CachedImage } from './CachedImage';
-import { ShadowfaxDeliveryPanel } from './ShadowfaxDeliveryPanel';
+import { ShadowfaxDeliveryPanel, type SelfDeliveryPersistPayload } from './ShadowfaxDeliveryPanel';
 const LiveDeliveryMap = lazy(() =>
   import('./MapsView').then((m) => ({ default: m.LiveDeliveryMap }))
 );
@@ -637,6 +637,7 @@ interface TrackOrderViewProps {
     shadowfax?: OrderShadowfaxMeta,
     booking?: ShadowfaxBookingRecord
   ) => Promise<void>;
+  onPersistSelfDelivery?: (payload: SelfDeliveryPersistPayload) => Promise<void>;
   onViewBill?: (order: Order) => void;
   onDownloadBill?: (order: Order) => void;
 }
@@ -651,6 +652,7 @@ export const TrackOrderView: React.FC<TrackOrderViewProps> = ({
   onAdvanceOrderStatus,
   onBroadcastLiveGps,
   onPersistOrderShadowfax,
+  onPersistSelfDelivery,
   onViewBill,
   onDownloadBill,
 }) => {
@@ -925,6 +927,7 @@ export const TrackOrderView: React.FC<TrackOrderViewProps> = ({
               role={role}
               isHi={language === 'hi'}
               onPersistOrderShadowfax={onPersistOrderShadowfax}
+              onPersistSelfDelivery={onPersistSelfDelivery}
             />
           )}
 

@@ -9,6 +9,7 @@ import {
   RefreshCw,
   ShieldCheck,
   Truck,
+  UserCheck,
   XCircle,
 } from 'lucide-react';
 import {
@@ -20,7 +21,37 @@ import {
   type ShadowfaxPublicStatus,
   type ShadowfaxQuoteResult,
 } from '../services/shadowfaxApiService';
-import type { Order, OrderShadowfaxMeta, ShadowfaxBookingRecord, Shop, UserRole } from '../types/opm';
+import type {
+  Order,
+  OrderSelfDeliveryMeta,
+  OrderShadowfaxMeta,
+  OrderStatus,
+  OrderTimelineStep,
+  SelfDeliveryStage,
+  ShadowfaxBookingRecord,
+  Shop,
+  UserRole,
+} from '../types/opm';
+import {
+  buildSelfDeliveryAssignmentFields,
+  buildSelfDeliveryTransition,
+  canSwitchDeliveryMode,
+  getSelfDeliveryStageIndex,
+  isActiveShadowfaxBooking,
+  resolveCurrentSelfDeliveryStage,
+  SELF_DELIVERY_STAGES,
+} from '../utils/deliveryMode';
+
+export interface SelfDeliveryPersistPayload {
+  order: Order;
+  selfDelivery: OrderSelfDeliveryMeta;
+  deliveryPartnerName?: string;
+  deliveryPartnerPhone?: string;
+  vehicleNumber?: string;
+  nextStatus?: OrderStatus;
+  nextTimeline?: OrderTimelineStep[];
+  liveTrackingActive?: boolean;
+}
 
 interface ShadowfaxDeliveryPanelProps {
   order: Order;
@@ -33,6 +64,7 @@ interface ShadowfaxDeliveryPanelProps {
     shadowfax?: OrderShadowfaxMeta,
     booking?: ShadowfaxBookingRecord
   ) => Promise<void>;
+  onPersistSelfDelivery?: (payload: SelfDeliveryPersistPayload) => Promise<void>;
 }
 
 const STATUS_LABELS: Record<string, { en: string; hi: string; cls: string }> = {
@@ -53,6 +85,7 @@ export const ShadowfaxDeliveryPanel: React.FC<ShadowfaxDeliveryPanelProps> = ({
   role,
   isHi,
   onPersistOrderShadowfax,
+  onPersistSelfDelivery,
 }) => {
   const [publicStatus, setPublicStatus] = useState<ShadowfaxPublicStatus | null>(null);
   const [quote, setQuote] = useState<ShadowfaxQuoteResult | null>(null);
@@ -60,8 +93,27 @@ export const ShadowfaxDeliveryPanel: React.FC<ShadowfaxDeliveryPanelProps> = ({
   const [bookingBusy, setBookingBusy] = useState(false);
   const [trackingBusy, setTrackingBusy] = useState(false);
   const [cancelBusy, setCancelBusy] = useState(false);
+  const [assignBusy, setAssignBusy] = useState(false);
+  const [stageBusy, setStageBusy] = useState<SelfDeliveryStage | null>(null);
+  const [pendingModeConfirm, setPendingModeConfirm] = useState<'self' | 'shadowfax' | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
+
+  const [driverName, setDriverName] = useState(
+    order.selfDelivery?.driverName || order.deliveryPartnerName || shop?.ownerName || ''
+  );
+  const [driverPhone, setDriverPhone] = useState(
+    order.selfDelivery?.driverPhone || order.deliveryPartnerPhone || shop?.contact || ''
+  );
+  const [vehicleNumber, setVehicleNumber] = useState(
+    order.selfDelivery?.vehicleNumber || order.vehicleNumber || 'Seller Managed'
+  );
+
+  useEffect(() => {
+    setDriverName(order.selfDelivery?.driverName || order.deliveryPartnerName || shop?.ownerName || '');
+    setDriverPhone(order.selfDelivery?.driverPhone || order.deliveryPartnerPhone || shop?.contact || '');
+    setVehicleNumber(order.selfDelivery?.vehicleNumber || order.vehicleNumber || 'Seller Managed');
+  }, [order.id, order.selfDelivery?.updatedAt]);
 
   const isRetailerOrAdmin = role === 'retailer' || role === 'admin';
   const orderEditable =
@@ -78,6 +130,7 @@ export const ShadowfaxDeliveryPanel: React.FC<ShadowfaxDeliveryPanelProps> = ({
         if (active) setPublicStatus(res);
       })
       .catch(() => {
+        // Self Delivery remains completely usable even when Shadowfax backend is unreachable
         if (active) setPublicStatus(null);
       });
     return () => {
@@ -86,20 +139,176 @@ export const ShadowfaxDeliveryPanel: React.FC<ShadowfaxDeliveryPanelProps> = ({
   }, [order.id]);
 
   const sfx = order.shadowfax;
-  const isBookedShadowfax = order.deliveryProvider === 'shadowfax' && Boolean(sfx?.awbNumber);
+  const activeShadowfaxBooked = isActiveShadowfaxBooking(order);
+  const currentSelfStage = resolveCurrentSelfDeliveryStage(order);
+  const currentStageIndex = getSelfDeliveryStageIndex(currentSelfStage);
+  const shadowfaxAvailable = Boolean(publicStatus?.enabled && publicStatus?.tokenReady);
 
-  const handleChooseSelfDelivery = async () => {
+  const requestModeChange = (targetMode: 'self' | 'shadowfax') => {
     setErrorMsg(null);
+    setInfoMsg(null);
+    const check = canSwitchDeliveryMode(order, targetMode);
+    if (!check.allowed) {
+      setErrorMsg(
+        check.reason ||
+          (isHi
+            ? 'इस ऑर्डर का डिलीवरी मोड अभी बदला नहीं जा सकता।'
+            : 'Delivery mode cannot be changed right now.')
+      );
+      return;
+    }
+    if (check.requiresConfirmation) {
+      setPendingModeConfirm(targetMode);
+      return;
+    }
+    if (targetMode === 'shadowfax') {
+      void handleCheckQuote();
+    }
+  };
+
+  const confirmModeChange = async (targetMode: 'self' | 'shadowfax') => {
+    setPendingModeConfirm(null);
+    setErrorMsg(null);
+    setInfoMsg(null);
+    if (targetMode === 'self') {
+      await applySelfDeliveryMode();
+      return;
+    }
+    if (!shadowfaxAvailable) {
+      setErrorMsg(
+        isHi
+          ? 'शैडोफैक्स अभी उपलब्ध या कॉन्फ़िगर नहीं है। आप स्वयं डिलीवरी जारी रख सकते हैं।'
+          : 'Shadowfax is currently unavailable or not configured. You can continue with Self Delivery.'
+      );
+      return;
+    }
+    await handleCheckQuote();
+  };
+
+  const applySelfDeliveryMode = async () => {
+    // Hard guard: never silently switch an already-booked active Shadowfax shipment
+    const check = canSwitchDeliveryMode(order, 'self');
+    if (!check.allowed) {
+      setErrorMsg(check.reason || 'Cancel the active Shadowfax booking before switching.');
+      return;
+    }
     setQuote(null);
-    await onPersistOrderShadowfax(order, 'self');
-    setInfoMsg(
-      isHi
-        ? 'स्वयं डिलीवरी (Self Delivery) चुना गया। आप सामान्य रूप से ऑर्डर आगे बढ़ा सकते हैं।'
-        : 'Self Delivery selected. Continue updating order status normally.'
-    );
+    setAssignBusy(true);
+    try {
+      const assignment = buildSelfDeliveryAssignmentFields(
+        {
+          assignedMode: 'seller_managed',
+          driverName: driverName.trim(),
+          driverPhone: driverPhone.trim(),
+          vehicleNumber: vehicleNumber.trim(),
+          shopOwnerName: shop?.ownerName || order.shopName,
+          shopContact: shop?.contact || '',
+        },
+        currentSelfStage
+      );
+      if (onPersistSelfDelivery) {
+        await onPersistSelfDelivery({
+          order,
+          selfDelivery: assignment.selfDelivery,
+          deliveryPartnerName: assignment.deliveryPartnerName,
+          deliveryPartnerPhone: assignment.deliveryPartnerPhone,
+          vehicleNumber: assignment.vehicleNumber,
+        });
+      } else {
+        await onPersistOrderShadowfax(order, 'self');
+      }
+      setInfoMsg(
+        isHi
+          ? 'स्वयं डिलीवरी सक्रिय। यह बिना शैडोफैक्स API के काम करती है।'
+          : 'Self Delivery active. Works independently without any Shadowfax API.'
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to switch to Self Delivery.');
+    } finally {
+      setAssignBusy(false);
+    }
+  };
+
+  const handleAssignSelfDelivery = async (mode: 'shop_rider' | 'seller_managed') => {
+    if (assignBusy || activeShadowfaxBooked) return;
+    setErrorMsg(null);
+    setInfoMsg(null);
+    setAssignBusy(true);
+    try {
+      const assignment = buildSelfDeliveryAssignmentFields(
+        {
+          assignedMode: mode,
+          driverName: driverName.trim(),
+          driverPhone: driverPhone.trim(),
+          vehicleNumber: vehicleNumber.trim(),
+          shopOwnerName: shop?.ownerName || order.shopName,
+          shopContact: shop?.contact || '',
+        },
+        currentSelfStage
+      );
+      if (onPersistSelfDelivery) {
+        await onPersistSelfDelivery({
+          order,
+          selfDelivery: assignment.selfDelivery,
+          deliveryPartnerName: assignment.deliveryPartnerName,
+          deliveryPartnerPhone: assignment.deliveryPartnerPhone,
+          vehicleNumber: assignment.vehicleNumber,
+        });
+      } else {
+        await onPersistOrderShadowfax(order, 'self');
+      }
+      setDriverName(assignment.deliveryPartnerName);
+      setDriverPhone(assignment.deliveryPartnerPhone);
+      setVehicleNumber(assignment.vehicleNumber);
+      setInfoMsg(
+        mode === 'seller_managed'
+          ? isHi
+            ? 'ऑर्डर विक्रेता-प्रबंधित डिलीवरी के रूप में चिह्नित किया गया।'
+            : 'Order marked as Seller-Managed Delivery.'
+          : isHi
+            ? `डिलीवरी पार्टनर नियुक्त: ${assignment.deliveryPartnerName}`
+            : `Assigned to shop delivery person: ${assignment.deliveryPartnerName}`
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to save delivery assignment.');
+    } finally {
+      setAssignBusy(false);
+    }
+  };
+
+  const handleSelfDeliveryStageUpdate = async (nextStage: SelfDeliveryStage) => {
+    if (stageBusy || activeShadowfaxBooked || !orderEditable) return;
+    setErrorMsg(null);
+    setInfoMsg(null);
+    setStageBusy(nextStage);
+    try {
+      const transition = buildSelfDeliveryTransition(order, nextStage);
+      if (onPersistSelfDelivery) {
+        await onPersistSelfDelivery({
+          order,
+          selfDelivery: transition.selfDelivery,
+          nextStatus: transition.nextStatus,
+          nextTimeline: transition.nextTimeline,
+          liveTrackingActive: transition.liveTrackingActive,
+        });
+      } else {
+        await onPersistOrderShadowfax(order, 'self');
+      }
+      const def = SELF_DELIVERY_STAGES.find((s) => s.stage === nextStage);
+      setInfoMsg(
+        isHi
+          ? `डिलीवरी स्थिति अपडेट हुई: ${def?.labelHi || nextStage}`
+          : `Delivery status updated to ${def?.labelEn || nextStage}.`
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to update delivery status.');
+    } finally {
+      setStageBusy(null);
+    }
   };
 
   const handleCheckQuote = async () => {
+    if (loadingQuote) return;
     setErrorMsg(null);
     setInfoMsg(null);
     setLoadingQuote(true);
@@ -123,18 +332,19 @@ export const ShadowfaxDeliveryPanel: React.FC<ShadowfaxDeliveryPanelProps> = ({
   };
 
   const handleConfirmBooking = async () => {
-    if (!quote?.ok) return;
+    if (!quote?.ok || bookingBusy || activeShadowfaxBooked) return;
     setErrorMsg(null);
     setInfoMsg(null);
     setBookingBusy(true);
     try {
       const res = await bookShadowfaxDeliveryForOrder(order, shop, quote.quotedCharge);
-      if (!res.ok || !res.booking) {
+      const awb = String(res.booking?.awbNumber || '').trim();
+      if (!res.ok || !res.booking || awb.length < 3) {
         setErrorMsg(
           res.message ||
             (isHi
-              ? 'शैडोफैक्स बुकिंग विफल रही। कृपया स्वयं डिलीवरी का उपयोग करें।'
-              : 'Shadowfax booking failed. Please try again or use Self Delivery.')
+              ? 'शैडोफैक्स ने AWB नंबर की पुष्टि नहीं की। ऑर्डर बुक नहीं माना गया।'
+              : 'Shadowfax did not confirm a valid AWB number. Order was NOT marked as booked.')
         );
         return;
       }
@@ -144,7 +354,7 @@ export const ShadowfaxDeliveryPanel: React.FC<ShadowfaxDeliveryPanelProps> = ({
         'shadowfax',
         {
           environment: b.environment,
-          awbNumber: b.awbNumber,
+          awbNumber: awb,
           bookingStatus: b.bookingStatus,
           rawStatus: b.rawStatus,
           quotedCharge: b.quotedCharge,
@@ -161,9 +371,7 @@ export const ShadowfaxDeliveryPanel: React.FC<ShadowfaxDeliveryPanelProps> = ({
       );
       setQuote(null);
       setInfoMsg(
-        isHi
-          ? `शैडोफैक्स बुकिंग सफल! AWB: ${b.awbNumber}`
-          : `Shadowfax booked! AWB: ${b.awbNumber}`
+        isHi ? `शैडोफैक्स बुकिंग सफल! AWB: ${awb}` : `Shadowfax booked! AWB: ${awb}`
       );
     } catch (err) {
       setErrorMsg(
@@ -175,13 +383,18 @@ export const ShadowfaxDeliveryPanel: React.FC<ShadowfaxDeliveryPanelProps> = ({
   };
 
   const handleRefreshTracking = async () => {
-    if (!sfx?.awbNumber) return;
+    if (!sfx?.awbNumber || trackingBusy) return;
     setErrorMsg(null);
     setTrackingBusy(true);
     try {
       const res = await refreshShadowfaxTracking(sfx.awbNumber, order.id);
       if (!res.ok || !res.booking) {
-        setErrorMsg(res.message || (isHi ? 'ट्रैकिंग अपडेट नहीं मिला।' : 'Unable to refresh tracking.'));
+        setErrorMsg(
+          res.message ||
+            (isHi
+              ? 'शैडोफैक्स ट्रैकिंग अभी उपलब्ध नहीं है। सक्रिय AWB को बिना रद्द किए स्वयं डिलीवरी में नहीं बदला गया।'
+              : 'Shadowfax tracking is unavailable right now. Active shipment remains intact and was NOT switched to Self Delivery.')
+        );
         return;
       }
       const b = res.booking;
@@ -203,20 +416,29 @@ export const ShadowfaxDeliveryPanel: React.FC<ShadowfaxDeliveryPanelProps> = ({
       });
       setInfoMsg(isHi ? 'लाइव ट्रैकिंग अपडेट हो गई।' : 'Tracking status refreshed.');
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to refresh status.');
+      setErrorMsg(
+        err instanceof Error
+          ? `${err.message} Active Shadowfax shipment was kept intact.`
+          : 'Failed to refresh status. Active Shadowfax shipment was kept intact.'
+      );
     } finally {
       setTrackingBusy(false);
     }
   };
 
   const handleCancelBooking = async () => {
-    if (!sfx?.awbNumber) return;
+    if (!sfx?.awbNumber || cancelBusy) return;
     setErrorMsg(null);
     setCancelBusy(true);
     try {
       const res = await cancelShadowfaxDelivery(sfx.awbNumber, order.id, 'Cancelled by retailer');
       if (!res.ok) {
-        setErrorMsg(res.message || (isHi ? 'बुकिंग रद्द नहीं हो सकी।' : 'Could not cancel booking.'));
+        setErrorMsg(
+          res.message ||
+            (isHi
+              ? 'शैडोफैक्स बुकिंग रद्द नहीं हो सकी। इसलिए मोड नहीं बदला गया।'
+              : 'Could not cancel Shadowfax booking, so delivery mode was not changed.')
+        );
         return;
       }
       await onPersistOrderShadowfax(order, 'self', {
@@ -226,18 +448,22 @@ export const ShadowfaxDeliveryPanel: React.FC<ShadowfaxDeliveryPanelProps> = ({
       });
       setInfoMsg(
         isHi
-          ? 'शैडोफैक्स बुकिंग रद्द की गई। अब आप स्वयं डिलीवरी उपयोग कर सकते हैं।'
-          : 'Shadowfax booking cancelled. You can now use Self Delivery.'
+          ? 'शैडोफैक्स बुकिंग रद्द की गई। अब आप स्वयं डिलीवरी का उपयोग कर सकते हैं।'
+          : 'Shadowfax booking cancelled. You can now safely manage this order with Self Delivery.'
       );
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Cancellation failed.');
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Cancellation failed. Active shipment was kept intact.'
+      );
     } finally {
       setCancelBusy(false);
     }
   };
 
-  // Already booked with Shadowfax — show status card to customer, retailer & admin
-  if (isBookedShadowfax && sfx) {
+  // Active Shadowfax shipment — show to customer, retailer & admin; NEVER silently switch to Self Delivery
+  if (activeShadowfaxBooked && sfx) {
     const badge = STATUS_LABELS[sfx.bookingStatus] || STATUS_LABELS.requested;
     const canCancel =
       isRetailerOrAdmin &&
@@ -308,8 +534,9 @@ export const ShadowfaxDeliveryPanel: React.FC<ShadowfaxDeliveryPanelProps> = ({
           </div>
         )}
         {errorMsg && (
-          <div className="rounded-xl bg-rose-50 border border-rose-200 px-2.5 py-2 text-[11px] text-rose-800">
-            {errorMsg}
+          <div className="rounded-xl bg-rose-50 border border-rose-200 px-2.5 py-2 text-[11px] text-rose-800 flex items-start gap-1.5">
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-rose-600" />
+            <span>{errorMsg}</span>
           </div>
         )}
         {infoMsg && (
@@ -351,21 +578,53 @@ export const ShadowfaxDeliveryPanel: React.FC<ShadowfaxDeliveryPanelProps> = ({
             </button>
           )}
         </div>
+        {isRetailerOrAdmin && (
+          <p className="text-[10px] text-slate-500">
+            {isHi
+              ? 'यह ऑर्डर शैडोफैक्स AWB से जुड़ा है। स्वयं डिलीवरी पर स्विच करने से पहले बुकिंग रद्द करनी होगी।'
+              : 'Locked to active Shadowfax AWB. Cancel the booking first before switching to Self Delivery.'}
+          </p>
+        )}
       </div>
     );
   }
 
-  // Delivery mode selector shown to Retailer / Admin after accepting an order
-  if (!orderEditable) return null;
-
-  const shadowfaxAvailable = Boolean(publicStatus?.enabled && publicStatus?.tokenReady);
+  // Delivery mode switch & Self Delivery controls (Retailer / Admin)
+  if (!orderEditable) {
+    // Customer read-only view when order uses Self Delivery
+    if (order.selfDelivery) {
+      const stageDef = SELF_DELIVERY_STAGES.find((s) => s.stage === currentSelfStage);
+      return (
+        <div className="rounded-2xl border border-slate-200 bg-[#F7FAFF] p-3.5 text-xs space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-display font-bold text-slate-900 flex items-center gap-1.5">
+              <UserCheck className="w-4 h-4 text-[#1565C0]" />
+              <span>{isHi ? 'स्वयं डिलीवरी (दुकान द्वारा)' : 'Self Delivery (Shop Managed)'}</span>
+            </span>
+            {stageDef && (
+              <span className="px-2 py-0.5 rounded bg-blue-50 border border-blue-200 text-[#1565C0] text-[10px] font-bold">
+                {isHi ? stageDef.labelHi : stageDef.labelEn}
+              </span>
+            )}
+          </div>
+          {order.deliveryPartnerName && (
+            <div className="text-[11px] text-slate-600">
+              {order.deliveryPartnerName}
+              {order.vehicleNumber ? ` · ${order.vehicleNumber}` : ''}
+            </div>
+          )}
+        </div>
+      );
+    }
+    return null;
+  }
 
   return (
-    <div className="rounded-2xl border border-slate-200 bg-[#F7FAFF] p-3.5 space-y-2.5 text-xs">
+    <div className="rounded-2xl border border-slate-200 bg-[#F7FAFF] p-3.5 space-y-3 text-xs">
       <div className="flex items-center justify-between gap-2">
         <div className="font-display font-bold text-slate-900 flex items-center gap-1.5">
           <Truck className="w-4 h-4 text-[#1565C0]" />
-          <span>{isHi ? 'डिलीवरी विकल्प चुनें' : 'Choose Delivery Option'}</span>
+          <span>{isHi ? 'डिलीवरी मोड' : 'Delivery Mode'}</span>
         </div>
         {publicStatus?.environment === 'staging' && (
           <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold">
@@ -374,47 +633,53 @@ export const ShadowfaxDeliveryPanel: React.FC<ShadowfaxDeliveryPanelProps> = ({
         )}
       </div>
 
+      {/* Delivery Mode Switch */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
         <button
           type="button"
-          onClick={() => void handleChooseSelfDelivery()}
+          onClick={() => requestModeChange('self')}
           className={`px-3 py-2.5 rounded-xl border text-left cursor-pointer transition-colors ${
             order.deliveryProvider !== 'shadowfax'
               ? 'bg-white border-[#1565C0] ring-1 ring-[#1565C0]/30'
               : 'bg-white border-slate-200 hover:bg-slate-50'
           }`}
         >
-          <div className="font-bold text-slate-900">
-            {isHi ? 'स्वयं डिलीवरी' : 'Self Delivery'}
+          <div className="font-bold text-slate-900 flex items-center gap-1.5">
+            <UserCheck className="w-3.5 h-3.5 text-[#1565C0]" />
+            <span>{isHi ? 'स्वयं डिलीवरी' : 'Self Delivery'}</span>
           </div>
           <div className="text-[10px] text-slate-500">
-            {isHi ? 'अपनी दुकान के वाहन या स्टाफ से भेजें' : 'Deliver using your own staff or vehicle'}
+            {isHi ? 'बिना किसी API के दुकान स्टाफ से डिलीवरी' : 'Works independently without any API token'}
           </div>
         </button>
 
         <button
           type="button"
-          disabled={!shadowfaxAvailable || loadingQuote}
-          onClick={() => void handleCheckQuote()}
-          className="px-3 py-2.5 rounded-xl border border-[#1565C0]/40 bg-white hover:bg-[#EAF3FF] text-left cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed transition-colors"
+          disabled={loadingQuote}
+          onClick={() => requestModeChange('shadowfax')}
+          className={`px-3 py-2.5 rounded-xl border text-left cursor-pointer transition-colors disabled:opacity-60 ${
+            order.deliveryProvider === 'shadowfax'
+              ? 'bg-white border-[#1565C0] ring-1 ring-[#1565C0]/30'
+              : 'bg-white border-slate-200 hover:bg-[#EAF3FF]'
+          }`}
         >
           <div className="font-bold text-[#1565C0] flex items-center gap-1.5">
-            {loadingQuote && <Loader2 className="w-3 h-3 animate-spin" />}
-            <span>{isHi ? 'शैडोफैक्स डिलीवरी अनुरोध' : 'Request Shadowfax Delivery'}</span>
+            {loadingQuote ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Truck className="w-3.5 h-3.5" />}
+            <span>{isHi ? 'शैडोफैक्स डिलीवरी' : 'Shadowfax Delivery'}</span>
           </div>
           <div className="text-[10px] text-slate-500">
             {!publicStatus
               ? isHi
-                ? 'स्थिति जांच रहे हैं...'
-                : 'Checking availability...'
+                ? 'उपलब्धता अज्ञात — स्वयं डिलीवरी सुरक्षित'
+                : 'API unreachable — Self Delivery stays active'
               : !publicStatus.enabled
                 ? isHi
-                  ? 'एडमिन द्वारा अभी निष्क्रिय'
-                  : 'Currently disabled by Admin'
+                  ? 'एडमिन द्वारा निष्क्रिय'
+                  : 'Disabled by Admin'
                 : !publicStatus.tokenReady
                   ? isHi
-                    ? 'बैकएंड API टोकन सेट नहीं है'
-                    : 'Backend API token pending setup'
+                    ? 'API टोकन सेट नहीं है'
+                    : 'Server API token not configured'
                   : isHi
                     ? 'सेवा उपलब्धता व किराया जांचें'
                     : 'Check serviceability & delivery quote'}
@@ -422,6 +687,139 @@ export const ShadowfaxDeliveryPanel: React.FC<ShadowfaxDeliveryPanelProps> = ({
         </button>
       </div>
 
+      {/* Confirmation prompt before switching delivery mode */}
+      {pendingModeConfirm && (
+        <div className="rounded-xl bg-amber-50 border border-amber-300 p-3 space-y-2">
+          <div className="font-bold text-amber-900">
+            {pendingModeConfirm === 'shadowfax'
+              ? isHi
+                ? 'क्या आप शैडोफैक्स डिलीवरी में बदलना चाहते हैं?'
+                : 'Switch delivery mode to Shadowfax Delivery?'
+              : isHi
+                ? 'क्या आप स्वयं डिलीवरी में बदलना चाहते हैं?'
+                : 'Switch delivery mode to Self Delivery?'}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => void confirmModeChange(pendingModeConfirm)}
+              className="px-3 py-1.5 rounded-xl bg-amber-700 hover:bg-amber-800 text-white text-[11px] font-bold cursor-pointer"
+            >
+              {isHi ? 'हाँ, मोड बदलें' : 'Confirm Switch'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setPendingModeConfirm(null)}
+              className="px-3 py-1.5 rounded-xl bg-white border border-amber-300 text-amber-900 text-[11px] font-bold cursor-pointer"
+            >
+              {isHi ? 'रद्द करें' : 'Cancel'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Self Delivery Assignment & 5-Stage Status Controls */}
+      {order.deliveryProvider !== 'shadowfax' && (
+        <div className="rounded-xl bg-white border border-slate-200 p-3 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-bold text-slate-900 text-[11px]">
+              {isHi ? 'स्वयं डिलीवरी असाइनमेंट' : 'Self Delivery Assignment'}
+            </span>
+            <span className="text-[10px] font-semibold text-emerald-700">
+              {order.selfDelivery?.assignedMode === 'shop_rider'
+                ? isHi
+                  ? 'शॉप राइडर नियुक्त'
+                  : 'Shop Rider Assigned'
+                : isHi
+                  ? 'विक्रेता-प्रबंधित'
+                  : 'Seller-Managed'}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <input
+              type="text"
+              value={driverName}
+              onChange={(e) => setDriverName(e.target.value)}
+              placeholder={isHi ? 'डिलीवरी व्यक्ति का नाम' : 'Delivery person name'}
+              className="px-2.5 py-1.5 rounded-xl border border-slate-300 text-[11px]"
+              maxLength={100}
+            />
+            <input
+              type="tel"
+              value={driverPhone}
+              onChange={(e) => setDriverPhone(e.target.value)}
+              placeholder={isHi ? 'मोबाइल नंबर' : 'Phone number'}
+              className="px-2.5 py-1.5 rounded-xl border border-slate-300 text-[11px]"
+              maxLength={24}
+            />
+            <input
+              type="text"
+              value={vehicleNumber}
+              onChange={(e) => setVehicleNumber(e.target.value)}
+              placeholder={isHi ? 'वाहन / नोट' : 'Vehicle / note'}
+              className="px-2.5 py-1.5 rounded-xl border border-slate-300 text-[11px]"
+              maxLength={32}
+            />
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={assignBusy}
+              onClick={() => void handleAssignSelfDelivery('shop_rider')}
+              className="px-3 py-1.5 rounded-xl bg-[#1565C0] hover:bg-[#0D47A1] text-white text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+            >
+              {assignBusy && <Loader2 className="w-3 h-3 animate-spin" />}
+              <span>{isHi ? 'डिलीवरी पार्टनर नियुक्त करें' : 'Assign Delivery Person'}</span>
+            </button>
+            <button
+              type="button"
+              disabled={assignBusy}
+              onClick={() => void handleAssignSelfDelivery('seller_managed')}
+              className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-[11px] font-bold cursor-pointer disabled:opacity-60"
+            >
+              {isHi ? 'विक्रेता-प्रबंधित चिह्नित करें' : 'Mark Seller-Managed'}
+            </button>
+          </div>
+
+          <div className="pt-2 border-t border-slate-100 space-y-1.5">
+            <div className="font-bold text-slate-700 text-[11px]">
+              {isHi ? 'स्वयं डिलीवरी स्थिति अपडेट करें' : 'Update Delivery Status'}
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {SELF_DELIVERY_STAGES.map((s, idx) => {
+                const isActive = currentSelfStage === s.stage;
+                const isDone = idx < currentStageIndex;
+                return (
+                  <button
+                    key={s.stage}
+                    type="button"
+                    disabled={stageBusy !== null || isActive}
+                    onClick={() => void handleSelfDeliveryStageUpdate(s.stage)}
+                    className={`px-2.5 py-1.5 rounded-lg text-[10px] font-bold border inline-flex items-center gap-1 cursor-pointer disabled:cursor-default transition-colors ${
+                      isActive
+                        ? 'bg-[#1565C0] border-[#1565C0] text-white'
+                        : isDone
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100'
+                          : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    {stageBusy === s.stage ? (
+                      <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                    ) : isDone || isActive ? (
+                      <CheckCircle2 className="w-2.5 h-2.5" />
+                    ) : null}
+                    <span>{isHi ? s.labelHi : s.labelEn}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Shadowfax Quote & Confirmation */}
       {quote?.ok && (
         <div className="rounded-xl bg-white border border-emerald-200 p-3 space-y-2">
           <div className="flex items-start justify-between gap-2">
@@ -489,13 +887,15 @@ export const ShadowfaxDeliveryPanel: React.FC<ShadowfaxDeliveryPanelProps> = ({
           <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-rose-600" />
           <div className="space-y-1">
             <div>{errorMsg}</div>
-            <button
-              type="button"
-              onClick={() => void handleChooseSelfDelivery()}
-              className="font-bold text-rose-900 underline cursor-pointer"
-            >
-              {isHi ? 'स्वयं डिलीवरी पर स्विच करें' : 'Switch to Self Delivery'}
-            </button>
+            {!activeShadowfaxBooked && (
+              <button
+                type="button"
+                onClick={() => requestModeChange('self')}
+                className="font-bold text-rose-900 underline cursor-pointer"
+              >
+                {isHi ? 'स्वयं डिलीवरी पर स्विच करें' : 'Use Self Delivery'}
+              </button>
+            )}
           </div>
         </div>
       )}

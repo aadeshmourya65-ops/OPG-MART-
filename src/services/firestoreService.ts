@@ -61,6 +61,7 @@ import {
   BarcodeLinkRecord,
   MaterialItem,
   Order,
+  OrderSelfDeliveryMeta,
   OrderShadowfaxMeta,
   OrderStatus,
   OrderTimelineStep,
@@ -4239,11 +4240,29 @@ export function validateOrderPayloadAgainstRules(
   return issues;
 }
 
+const inFlightOrderCreations = new Set<string>();
+
 export async function createOrderAndNotifyRetailer(
   order: Order,
   notifMeta?: { imageUrl?: string; productName?: string }
 ): Promise<string> {
   const initialOrderId = cleanId(order.id || generateUniqueOrderId());
+  if (inFlightOrderCreations.has(initialOrderId)) {
+    throw new Error('This order submission is already in progress. Please wait a moment.');
+  }
+  inFlightOrderCreations.add(initialOrderId);
+  try {
+    return await createOrderAndNotifyRetailerInner(order, initialOrderId, notifMeta);
+  } finally {
+    inFlightOrderCreations.delete(initialOrderId);
+  }
+}
+
+async function createOrderAndNotifyRetailerInner(
+  order: Order,
+  initialOrderId: string,
+  notifMeta?: { imageUrl?: string; productName?: string }
+): Promise<string> {
   const safeShopId = cleanId(order.shopId);
   let activeOrderId = initialOrderId;
   let orderPath = `orders/${activeOrderId}`;
@@ -4826,6 +4845,10 @@ export function subscribeToUserOrders(
       shadowfax:
         typeof data.shadowfax === 'object' && data.shadowfax !== null
           ? (data.shadowfax as OrderShadowfaxMeta)
+          : undefined,
+      selfDelivery:
+        typeof data.selfDelivery === 'object' && data.selfDelivery !== null
+          ? (data.selfDelivery as OrderSelfDeliveryMeta)
           : undefined,
     };
   };
@@ -5756,4 +5779,60 @@ export async function saveOrderShadowfaxState(
     }
   }
 }
+
+export async function saveOrderSelfDeliveryState(params: {
+  order: Order;
+  selfDelivery: OrderSelfDeliveryMeta;
+  deliveryPartnerName?: string;
+  deliveryPartnerPhone?: string;
+  vehicleNumber?: string;
+  nextStatus?: OrderStatus;
+  nextTimeline?: OrderTimelineStep[];
+  liveTrackingActive?: boolean;
+}): Promise<void> {
+  const orderId = cleanId(params.order.id);
+  const orderPath = `orders/${orderId}`;
+  try {
+    const patch: Record<string, unknown> = {
+      deliveryProvider: 'self',
+      selfDelivery: stripShadowfaxUndefinedFields({
+        stage: params.selfDelivery.stage,
+        assignedMode: params.selfDelivery.assignedMode,
+        driverName: params.selfDelivery.driverName
+          ? cleanString(params.selfDelivery.driverName, 100)
+          : undefined,
+        driverPhone: params.selfDelivery.driverPhone
+          ? cleanString(params.selfDelivery.driverPhone, 24)
+          : undefined,
+        vehicleNumber: params.selfDelivery.vehicleNumber
+          ? cleanString(params.selfDelivery.vehicleNumber, 32)
+          : undefined,
+        updatedAt: params.selfDelivery.updatedAt || new Date().toISOString(),
+      }),
+      updatedAt: serverTimestamp(),
+    };
+    if (params.deliveryPartnerName !== undefined) {
+      patch.deliveryPartnerName = cleanString(params.deliveryPartnerName, 100) || 'Seller Managed Delivery';
+    }
+    if (params.deliveryPartnerPhone !== undefined) {
+      patch.deliveryPartnerPhone = cleanString(params.deliveryPartnerPhone, 24);
+    }
+    if (params.vehicleNumber !== undefined) {
+      patch.vehicleNumber = cleanString(params.vehicleNumber, 32) || 'Seller Managed';
+    }
+    if (params.nextStatus !== undefined) {
+      patch.status = params.nextStatus;
+    }
+    if (params.nextTimeline !== undefined) {
+      patch.timeline = params.nextTimeline.slice(0, 5);
+    }
+    if (params.liveTrackingActive !== undefined) {
+      patch.liveTrackingActive = params.liveTrackingActive;
+    }
+    await updateDoc(doc(db, 'orders', orderId), patch);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, orderPath);
+  }
+}
+
 

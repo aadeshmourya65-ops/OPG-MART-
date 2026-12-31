@@ -805,6 +805,9 @@
         "shadowfax": {
           "type": "object"
         },
+        "selfDelivery": {
+          "type": "object"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
