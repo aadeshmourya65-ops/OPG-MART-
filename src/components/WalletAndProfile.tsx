@@ -1034,14 +1034,18 @@ export const MyProfileView: React.FC<MyProfileViewProps> = ({
               badge: '',
               onClick: () => setInfoSheet('bank'),
             },
-            {
-              key: 'rental',
-              icon: Truck,
-              label: t('profile.rentalRow'),
-              subLabel: '',
-              badge: '',
-              onClick: () => onNavigate('rental-service'),
-            },
+            ...(isRetailer
+              ? [
+                  {
+                    key: 'rental',
+                    icon: Truck,
+                    label: t('profile.rentalRow'),
+                    subLabel: '',
+                    badge: '',
+                    onClick: () => onNavigate('rental-service'),
+                  },
+                ]
+              : []),
             {
               key: 'notifications',
               icon: Bell,
